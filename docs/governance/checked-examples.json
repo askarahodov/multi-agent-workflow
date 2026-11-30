@@ -313,6 +313,15 @@
         "scripts/check-change-governance.test.mjs",
         ".github/workflows/quality-gate.yml"
       ]
+    },
+    {
+      "document": "docs/governance/agent-evals.md",
+      "files": [
+        "services/quality-gates/quality_gates/agent_evals.py",
+        "services/quality-gates/tests/test_agent_evals.py",
+        "services/quality-gates/tests/fixtures/agent-evals-v1.json",
+        "docs/governance/role-passports.json"
+      ]
     }
   ]
 }

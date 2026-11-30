@@ -134,8 +134,11 @@ class OidcVerifier:
         # Reject ambiguous/duplicate header and payload keys before using the
         # library's verified claims. Never choose a key URL supplied by a JWT.
         def decode(part):
-            return json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4)),
-                              object_pairs_hook=strict_pairs)
+            try:
+                return json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4)),
+                                  object_pairs_hook=strict_pairs)
+            except RecursionError:
+                raise ValueError("access token JSON nesting exceeds parser limit") from None
         header, payload = decode(parts[0]), decode(parts[1])
         if type(header) is not dict or type(payload) is not dict:
             raise ValueError("invalid access token")

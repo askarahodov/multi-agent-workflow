@@ -112,3 +112,52 @@ def test_workflow_uses_trusted_base_and_event_as_data():
     assert "GF-04: PR title is not a valid default squash subject" in workflow
     quality = (ROOT / ".github/workflows/quality-gate.yml").read_text()
     assert "scripts/git/check-pr-governance.py --event" in quality
+
+
+@pytest.mark.parametrize("opening,closing", [
+    (chr(96) * 3 + "html", chr(96) * 3),
+    ("~~~~html", "~~~~"),
+    ("   ~~~ html", "   ~~~~"),
+])
+def test_literal_comment_markers_in_fenced_examples(opening, closing):
+    example = opening + "\n<!--\nRefs: #999\n-->\n<!--\n" + closing + "\n\n"
+    assert gov.metadata(pr(example + BODY)) == "METADATA_PRESENT_NOT_VERIFIED"
+    # A hidden field cannot satisfy a missing real field.
+    with pytest.raises(ValueError, match="missing PR metadata: Refs"):
+        gov.metadata(pr(example + BODY.replace("Refs: #345\n", "")))
+    with pytest.raises(ValueError, match="unclosed"):
+        gov.metadata(pr(opening + "\n<!--\n" + BODY))
+
+
+def test_inline_literal_comment_marker_does_not_hide_real_metadata():
+    assert gov.metadata(pr("Example: " + chr(96) + "<!--" + chr(96) + "\n\n" + BODY)) == "METADATA_PRESENT_NOT_VERIFIED"
+    with pytest.raises(ValueError, match="missing PR metadata"):
+        gov.metadata(pr("<!--\n" + BODY + "-->\n"))
+    with pytest.raises(ValueError, match="unclosed"):
+        gov.metadata(pr("<!--\n" + BODY))
+
+
+@pytest.mark.parametrize("field,original,status", [
+    ("Local make check", "NOT_RUN — equivalent CI checkpoint", "NOT_RUN"),
+    ("Local make check", "NOT_RUN — equivalent CI checkpoint", "PASS"),
+    ("CI evidence", "PENDING — exact candidate run", "PENDING"),
+    ("Requirement IDs / ADR / contracts", "N/A — GitHub process only", "N/A"),
+    ("Doc impact", "docs/governance/github-ownership.md", "none"),
+    ("Risks / rollback", "revert reviewed PR, preserve checks", "N/A"),
+    ("Blocked / limitations", "UNKNOWN — owner review pending", "UNKNOWN"),
+    ("Blocked / limitations", "UNKNOWN — owner review pending", "BLOCKED"),
+])
+@pytest.mark.parametrize("placeholder", ["TODO", "TBD", "UNKNOWN", "NONE", "N/A", "FIXME", "...", "**TODO**", "уточнить", "<reason>"])
+def test_status_reason_must_not_be_placeholder(field, original, status, placeholder):
+    body = BODY.replace(field + ": " + original, field + ": " + status + " — " + placeholder)
+    assert body != BODY
+    with pytest.raises(ValueError):
+        gov.metadata(pr(body))
+
+
+def test_concrete_status_reasons_and_run_link_still_pass():
+    body = BODY.replace("CI evidence: PENDING — exact candidate run",
+                        "CI evidence: https://github.com/askarahodov/multi-agent-workflow/actions/runs/123")
+    assert gov.metadata(pr(body)) == "METADATA_PRESENT_NOT_VERIFIED"
+    body = body.replace("UNKNOWN — owner review pending", "BLOCKED — independent owner assignment not available")
+    assert gov.metadata(pr(body)) == "METADATA_PRESENT_NOT_VERIFIED"

@@ -31,7 +31,15 @@ SHA = re.compile(r"[0-9a-f]{40}")
 REPO = "askarahodov/multi-agent-workflow"
 CI_URL = re.compile(r"https://github\.com/askarahodov/multi-agent-workflow/actions/runs/[1-9]\d*(?:/job/[1-9]\d*)?")
 # Text only; links/labels are not verified receipts.
-PLACEHOLDER = re.compile(r"^(?:<[^>]*>|TODO|TBD|N/A|UNKNOWN|NONE|[-–—]+|\#)\s*$", re.I)
+PLACEHOLDER = re.compile(
+    r"^(?:<[^>]*>|TODO|TBD|N/A|UNKNOWN|NONE|PENDING|BLOCKED|NOT_RUN|PASS|FAIL|"
+    r"FIXME|TBA|заполнить|уточнить|неизвестно|позже|[-–—?.]+|\#)[\s.!?]*$", re.I)
+
+
+def meaningful(value: str) -> bool:
+    # Formatting a placeholder does not make it a concrete explanation.
+    value = value.strip().strip("*_\x60").strip()
+    return bool(value and not PLACEHOLDER.fullmatch(value) and "<" not in value and ">" not in value)
 
 
 def read_regular(root: Path, relative: str) -> str:
@@ -100,18 +108,40 @@ def metadata(pr: dict) -> str:
             if "-->" in line:
                 comment = False
             continue
-        if "<!--" in line:
-            comment = "-->" not in line.split("<!--", 1)[1]
-            continue
-        fence = re.match(r"^\s{0,3}(" + chr(96) + r"{3,}|~{3,})(.*)$", line)
-        if fence:
-            marker = fence[1]
-            if fenced is None:
-                fenced = marker
-            elif marker[0] == fenced[0] and len(marker) >= len(fenced) and not fence[2].strip():
+        fence = re.match(r"^ {0,3}(" + chr(96) + r"{3,}|~{3,})(.*)$", line)
+        # A fenced example is literal Markdown: only a matching closing
+        # fence may change its state. HTML markers inside are inert.
+        if fenced is not None:
+            if (fence and fence[1][0] == fenced[0] and len(fence[1]) >= len(fenced)
+                    and not fence[2].strip()):
                 fenced = None
             continue
-        if fenced is not None:
+        if fence and (fence[1][0] != chr(96) or chr(96) not in fence[2]):
+            fenced = fence[1]
+            continue
+        # Inline code spans are literal, too. Match delimiter lengths; an
+        # unmatched delimiter is plain text, not a comment escape.
+        prose = []
+        i = 0
+        while i < len(line):
+            if line.startswith("<!--", i):
+                end = line.find("-->", i + 4)
+                if end < 0:
+                    comment = True
+                    break
+                i = end + 3
+                continue
+            if line[i] == chr(96):
+                ticks = re.match(r"\x60+", line[i:])[0]
+                end = re.search(r"(?<!\x60)" + ticks + r"(?!\x60)", line[i + len(ticks):])
+                if end:
+                    i += len(ticks) + end.end()
+                    continue
+            prose.append(line[i])
+            i += 1
+        # Do not reconstruct a field by concatenating text around markup.
+        # A visible field must be a complete, plain line in the source.
+        if comment or "".join(prose) != line:
             continue
         for key in FIELDS:
             prefix = key + ":"
@@ -119,7 +149,7 @@ def metadata(pr: dict) -> str:
                 if key in values:
                     raise ValueError("duplicate PR metadata: " + key)
                 value = line[len(prefix):].strip()
-                if not value or PLACEHOLDER.fullmatch(value) or "<" in value or ">" in value:
+                if not meaningful(value):
                     raise ValueError("unfilled PR metadata: " + key)
                 values[key] = value
     if comment or fenced:
@@ -129,16 +159,18 @@ def metadata(pr: dict) -> str:
     if not re.fullmatch(r"#[1-9]\d*", values["Refs"]):
         raise ValueError("Refs must name exactly one original Issue")
     local = re.fullmatch(r"(PASS|NOT_RUN|FAIL)\s+—\s+(\S.*)", values["Local make check"])
-    if not local or local[1] == "FAIL":
+    if not local or local[1] == "FAIL" or not meaningful(local[2]):
         raise ValueError("ready PR requires PASS or justified NOT_RUN; local FAIL remains blocked")
     ci = values["CI evidence"]
-    if not (re.fullmatch(r"PENDING\s+—\s+\S.*", ci) or CI_URL.fullmatch(ci)):
+    pending = re.fullmatch(r"PENDING\s+—\s+(\S.*)", ci)
+    if not (CI_URL.fullmatch(ci) or pending and meaningful(pending[1])):
         raise ValueError("CI evidence must be pending with reason or a repository Actions run URL")
     for field in ("Requirement IDs / ADR / contracts", "Risks / rollback", "Blocked / limitations", "Doc impact"):
         val = values[field]
-        if re.match(r"^(?:N/A|none|UNKNOWN|BLOCKED)\b", val, re.I) and not re.fullmatch(
-                r"(?:N/A|none|UNKNOWN|BLOCKED)\s+—\s+\S.*", val, re.I):
-            raise ValueError("explicit reason required: " + field)
+        if re.match(r"^(?:N/A|none|UNKNOWN|BLOCKED)\b", val, re.I):
+            reason = re.fullmatch(r"(?:N/A|none|UNKNOWN|BLOCKED)\s+—\s+(\S.*)", val, re.I)
+            if not reason or not meaningful(reason[1]):
+                raise ValueError("explicit reason required: " + field)
     return "METADATA_PRESENT_NOT_VERIFIED"
 
 

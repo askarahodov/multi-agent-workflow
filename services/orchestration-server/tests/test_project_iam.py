@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+from dataclasses import replace
 from queue import Queue
 from threading import Thread
 
@@ -97,8 +98,7 @@ def test_strict_mode_requires_auth_and_tickets(monkeypatch, tmp_path):
     with pytest.raises(ValueError, match="requires authentication"):
         build_app(settings(tmp_path, strict=True))
     enable(monkeypatch)
-    cfg = settings(tmp_path, strict=True)
-    cfg.stream_tickets_enabled = False
+    cfg = replace(settings(tmp_path, strict=True), stream_tickets_enabled=False)
     with pytest.raises(ValueError, match="ticket-only"):
         build_app(cfg)
 

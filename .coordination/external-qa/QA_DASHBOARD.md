@@ -6,14 +6,14 @@
 ## Общая картина
 | поле | значение |
 |---|---|
-| snapshot_id | UTC-20261130T133004Z |
-| время сбора (UTC) | 2026-11-30T13:30:04Z |
+| snapshot_id | UTC-20261130T134512Z |
+| время сбора (UTC) | 2026-11-30T13:45:12Z |
 | главная ветка (main) | 6e47938df1f94e783f266c8210de5c92e8c20058 |
-| ветка обмена (coord/external-qa) | e193d13a34fcc0e53cc749a762b3d806d26b3ec5 |
+| ветка обмена (coord/external-qa) | fa661b0340961c59c4bb8294c2b251c03a6b5d57 |
 | доски Kanban | default, boards, harbor-transfer-portal, me |
 | активных воркеров | 0 |
 | ESTOP | ВКЛЮЧЁН (ESTOP) |
-| последняя проверка CI (main) | Independent review evidence audit conclusion=skipped |
+| последняя проверка CI (main) | Independent review evidence audit conclusion=success |
 
 ## Текущие риски
 - kanban-dispatch приостановлен (ESTOP) — новый spawn не выполняется.
@@ -48,7 +48,7 @@
 - целью является независимая проверка REVIEW_REQUEST (diff + SHA + тесты).
 
 ## Доказательства / время обновления
-- источник: status/current.md @ UTC-20261130T133004Z
-- ветка обмена: e193d13a34fcc0e53cc749a762b3d806d26b3ec5
-- publish_state: e193d13a34fc
+- источник: status/current.md @ UTC-20261130T134512Z
+- ветка обмена: fa661b0340961c59c4bb8294c2b251c03a6b5d57
+- publish_state: fa661b034096
 - доступность источников: kanban=OK, git=VERIFIED, gateway=VERIFIED, ci=VERIFIED

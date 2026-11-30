@@ -799,9 +799,9 @@
       "owner": "Documentation",
       "status": "canonical",
       "language": "ru",
-      "reason": "В main обновлены WIP, cleanup и pilot scope; полная содержательная проверка и согласование CODEOWNERS остаются открытыми.",
+      "reason": "Проверка PR metadata, шаблонов и GF-04 squash preflight; согласование CODEOWNERS и независимое review остаются открытыми.",
       "review": "UNKNOWN",
-      "version": "6cd3ca5e6d4a602fd6ee1bea3911f17242755941"
+      "version": "PR-345"
     },
     {
       "path": "docs/governance/requirements-and-contracts.md",

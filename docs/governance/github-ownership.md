@@ -6,7 +6,7 @@
 
 Перед добавлением CODEOWNERS: утвердить владельцев для orchestration, agent-management, QA, runtime, frontend, shared, tools, docs, CI; проверить их GitHub доступ, покрытие путей и отсутствие ошибочных паттернов. Отдельно проверить ruleset #44 и обязательное review. CODEOWNERS не заменяет branch protection.
 
-В этом PR GitHub поддерживаемые файлы CONTRIBUTING/SECURITY и шаблоны размещены в .github, чтобы не конфликтовать с корневым layout guard. Осталось согласование CODEOWNERS, проверка шаблонов на реальном GitHub и enforcement применимых полей.
+В этом PR GitHub поддерживаемые файлы CONTRIBUTING/SECURITY и шаблоны размещены в .github, чтобы не конфликтовать с корневым layout guard. Осталось согласование CODEOWNERS и независимая приёмка; применимые поля и шаблоны проверяются в CI проекта #345.
 
 ## Ветки и завершение задач
 
@@ -21,3 +21,19 @@ GF-06/GF-07/GF-10 обязательны: один Issue/PR/ветка, посл
 ## Пилот автоматизированного review
 
 См. `docs/governance/automated-review-pilot.md` и GF-09 §4.2. Пилот только после принятия bootstrap; EVIDENCE_READY не равно формальному approval, не меняет WIP и не разрешает обход GitHub protections. Human approval для чувствительных изменений сохраняется.
+
+## Проверка PR metadata и squash subject (#345)
+
+Инцидент `b9c9ebb` / GitFlow run 46365122931: PR #363 прошёл CI, но squash-коммит с кириллической первой буквой summary нарушил GF-04. На следующем main `1d1fc0b` 8/8 workflows PASS. Исторический FAIL сохраняется, историю не переписывать. Причина: CI проверял commits кандидата, не предполагаемый заголовок squash-коммита.
+
+GitFlow проверяет PR title из настоящего GitHub event по `load_pattern` canonical checker **из trusted base**. Поля передаются как данные, без shell interpolation. При ручном override заголовка оператор обязан на актуальном доверенном main выполнить точный preflight:
+
+```sh
+python3 scripts/git/gitflow-hooks/check_commits.py --repo . --subject 'feat(contracts): enforce versioned schema evolution (#365)'
+```
+
+Проверка только читает правила и возвращает код; она не создаёт commit, не отправляет review, не разрешает merge. GitHub API может принимать override независимо от CI, поэтому обязательна проверка фактически передаваемой строки. Не заменять post-merge GF-04 и audit. Не менять GitHub settings/ruleset автоматически.
+
+Quality Gate проверяет `.github/ISSUE_TEMPLATE`, CONTRIBUTING/SECURITY, PR template и метаданные реального ready PR. Поля: Refs (один исходный Issue), Requirement IDs / ADR / contracts, Local make check (PASS/NOT_RUN с причиной, FAIL не считается готовым), CI evidence (PENDING с причиной или Actions URL), Doc impact, Risks / rollback, Blocked / limitations. Draft допускает незаполненные поля; подлинный in-repository Dependabot — исключение только для human template, не для остальных gates. Код-блоки, цитаты, HTML-комментарии, placeholder и дубли не являются metadata. Проверка присутствия не удостоверяет evidence и не снимает независимое review или live/production gate. CI сам выполняет actual tests; PENDING в тексте не является PASS. Пример в `scripts/git/tests/test_pr_governance.py` и PR #345 implementation; не создавать фиктивный Issue для демонстрации.
+
+CODEOWNERS остаётся отсутствующим, пока реальные владельцы и доступы не согласованы. Не добавлять вымышленные identity. Scoped merge authorization для #363–365 исчерпано; оно не применяется к этому PR.

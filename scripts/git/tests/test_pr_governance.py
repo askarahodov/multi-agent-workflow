@@ -161,3 +161,45 @@ def test_concrete_status_reasons_and_run_link_still_pass():
     assert gov.metadata(pr(body)) == "METADATA_PRESENT_NOT_VERIFIED"
     body = body.replace("UNKNOWN — owner review pending", "BLOCKED — independent owner assignment not available")
     assert gov.metadata(pr(body)) == "METADATA_PRESENT_NOT_VERIFIED"
+
+
+@pytest.mark.parametrize("ticks", [1, 2, 4])
+def test_multiline_inline_code_keeps_literal_html_and_hidden_fields(ticks):
+    mark = chr(96) * ticks
+    literal = "Example: " + mark + "<!--\nliteral" + mark + "\n\n"
+    assert gov.metadata(pr(literal + BODY)) == "METADATA_PRESENT_NOT_VERIFIED"
+    hidden = "Example: " + mark + "\n" + BODY + mark + "\n"
+    with pytest.raises(ValueError, match="missing PR metadata"):
+        gov.metadata(pr(hidden))
+    assert gov.metadata(pr(hidden + "\n" + BODY)) == "METADATA_PRESENT_NOT_VERIFIED"
+    mixed = "Example: " + mark + "\nRefs: #999\n" + mark + "\n"
+    assert gov.metadata(pr(mixed + BODY)) == "METADATA_PRESENT_NOT_VERIFIED"
+    with pytest.raises(ValueError, match="missing PR metadata: Refs"):
+        gov.metadata(pr(mixed + BODY.replace("Refs: #345\n", "")))
+
+
+def test_inline_exact_delimiter_lengths_and_paragraph_boundaries():
+    tick = chr(96)
+    text = "Example: " + tick * 2 + "<!--\n" + tick + "\n" + tick * 2 + "\n\n"
+    assert gov.metadata(pr(text + BODY)) == "METADATA_PRESENT_NOT_VERIFIED"
+    # No matching span across a blank paragraph or new fenced block.
+    literal = "Unmatched " + tick + "\n\n" + BODY + "\n" + tick + "\n"
+    assert gov.metadata(pr(literal)) == "METADATA_PRESENT_NOT_VERIFIED"
+    separate = "Unmatched " + tick + "\n~~~\n<!--\n~~~\n\n" + BODY
+    assert gov.metadata(pr(separate)) == "METADATA_PRESENT_NOT_VERIFIED"
+    escaped_open = "Escaped \\" + tick + "\n<!--\n" + BODY + "-->\n" + tick
+    with pytest.raises(ValueError, match="missing PR metadata"):
+        gov.metadata(pr(escaped_open))
+
+
+def test_adjacent_multiline_comments_and_literal_blocks():
+    text = "<!-- first\n--> <!-- second\nRefs: #999\n-->\n\n" + BODY
+    assert gov.metadata(pr(text)) == "METADATA_PRESENT_NOT_VERIFIED"
+    with pytest.raises(ValueError, match="missing PR metadata: Refs"):
+        gov.metadata(pr(text.replace("Refs: #345\n", "")))
+    assert gov.metadata(pr("    <!-- indented example\n\n" + BODY)) == "METADATA_PRESENT_NOT_VERIFIED"
+
+
+def test_long_unmatched_backtick_input_has_bounded_index():
+    text = ("example " + chr(96) + " text\n\n") * 2000 + BODY
+    assert gov.metadata(pr(text)) == "METADATA_PRESENT_NOT_VERIFIED"

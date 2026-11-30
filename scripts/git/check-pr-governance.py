@@ -84,6 +84,112 @@ def is_dependabot(pr: dict) -> bool:
             and type(head_repo.get("id")) is int and head_repo["id"] > 0)
 
 
+# The field grammar is intentionally plain source lines, not a renderer.
+# Index maximal backtick runs once per paragraph to recognize multi-line code
+# spans without quadratic lookahead or treating an unmatched run as an opener.
+FENCE = re.compile(r"^ {0,3}(\x60{3,}|~{3,})(.*)$")
+TICKS = re.compile(r"\x60+")
+BLOCK_START = re.compile(r"^ {0,3}(?:#{1,6}(?:[ \t]|$)|>|(?:[-+*]|\d{1,9}[.)])[ \t]+|(?:[-*_][ \t]*){3,}$)")
+
+
+def opening_fence(line):
+    match = FENCE.match(line)
+    return match if match and (match[1][0] != chr(96) or chr(96) not in match[2]) else None
+
+
+def inline_closers(lines):
+    """Map each maximal run to the next equal-length run in the same block."""
+    following = {}
+    pairs = {}
+    for row in range(len(lines) - 1, -1, -1):
+        line = lines[row]
+        if not line.strip() or opening_fence(line) or BLOCK_START.match(line):
+            following.clear()
+            continue
+        for match in reversed(list(TICKS.finditer(line))):
+            count = len(match[0])
+            if count in following:
+                pairs[(row, match.start())] = following[count]
+            following[count] = (row, match.end())
+    return pairs
+
+
+def escaped(line, column):
+    start = column
+    while start and line[start - 1] == "\\":
+        start -= 1
+    return (column - start) % 2 == 1
+
+
+def plain_lines(body):
+    """Yield complete, unadorned field lines outside literal/hidden blocks.
+
+    Deliberately not a complete GFM renderer or evidence authenticity check.
+    Block/inline examples cannot contribute fields. A field mixed with inline
+    markup is not accepted; write its actual value as a separate plain line.
+    """
+    lines = body.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    closers = inline_closers(lines)
+    fenced = None
+    comment = False
+    inline_end = None
+    for row, line in enumerate(lines):
+        i = 0
+        marked = False
+        if fenced is not None:
+            fence = FENCE.match(line)
+            if (fence and fence[1][0] == fenced[0] and len(fence[1]) >= len(fenced)
+                    and not fence[2].strip()):
+                fenced = None
+            continue
+        if inline_end is not None:
+            if row < inline_end[0]:
+                continue
+            i = inline_end[1]
+            inline_end = None
+            marked = True
+        if comment:
+            end = line.find("-->", i)
+            if end < 0:
+                continue
+            i = end + 3
+            comment = False
+            marked = True
+        if not marked:
+            fence = opening_fence(line)
+            if fence:
+                fenced = fence[1]
+                continue
+            if line.startswith(("    ", "\t")):
+                continue
+        while i < len(line):
+            if line.startswith("<!--", i) and not escaped(line, i):
+                marked = True
+                end = line.find("-->", i + 4)
+                if end < 0:
+                    comment = True
+                    break
+                i = end + 3
+                continue
+            if line[i] == chr(96):
+                run = TICKS.match(line, i)
+                closing = closers.get((row, i))
+                if not escaped(line, i) and closing is not None:
+                    marked = True
+                    if closing[0] != row:
+                        inline_end = closing
+                        break
+                    i = closing[1]
+                    continue
+                i = run.end()
+                continue
+            i += 1
+        if not marked and not comment and inline_end is None:
+            yield line
+    if comment or fenced:
+        raise ValueError("unclosed PR comment or code fence")
+
+
 def metadata(pr: dict) -> str:
     if not isinstance(pr, dict) or type(pr.get("draft")) is not bool:
         raise ValueError("missing GitHub PR metadata")
@@ -98,51 +204,8 @@ def metadata(pr: dict) -> str:
     body = pr.get("body")
     if not isinstance(body, str) or len(body) > 100_000:
         raise ValueError("missing or oversized PR body")
-    # Ignore quoted, indented, code-fenced and HTML-comment content. Do not
-    # let a template example or hidden block satisfy visible metadata fields.
     values = {}
-    fenced = None
-    comment = False
-    for line in body.splitlines():
-        if comment:
-            if "-->" in line:
-                comment = False
-            continue
-        fence = re.match(r"^ {0,3}(" + chr(96) + r"{3,}|~{3,})(.*)$", line)
-        # A fenced example is literal Markdown: only a matching closing
-        # fence may change its state. HTML markers inside are inert.
-        if fenced is not None:
-            if (fence and fence[1][0] == fenced[0] and len(fence[1]) >= len(fenced)
-                    and not fence[2].strip()):
-                fenced = None
-            continue
-        if fence and (fence[1][0] != chr(96) or chr(96) not in fence[2]):
-            fenced = fence[1]
-            continue
-        # Inline code spans are literal, too. Match delimiter lengths; an
-        # unmatched delimiter is plain text, not a comment escape.
-        prose = []
-        i = 0
-        while i < len(line):
-            if line.startswith("<!--", i):
-                end = line.find("-->", i + 4)
-                if end < 0:
-                    comment = True
-                    break
-                i = end + 3
-                continue
-            if line[i] == chr(96):
-                ticks = re.match(r"\x60+", line[i:])[0]
-                end = re.search(r"(?<!\x60)" + ticks + r"(?!\x60)", line[i + len(ticks):])
-                if end:
-                    i += len(ticks) + end.end()
-                    continue
-            prose.append(line[i])
-            i += 1
-        # Do not reconstruct a field by concatenating text around markup.
-        # A visible field must be a complete, plain line in the source.
-        if comment or "".join(prose) != line:
-            continue
+    for line in plain_lines(body):
         for key in FIELDS:
             prefix = key + ":"
             if line.startswith(prefix):
@@ -152,8 +215,6 @@ def metadata(pr: dict) -> str:
                 if not meaningful(value):
                     raise ValueError("unfilled PR metadata: " + key)
                 values[key] = value
-    if comment or fenced:
-        raise ValueError("unclosed PR comment or code fence")
     if set(values) != set(FIELDS):
         raise ValueError("missing PR metadata: " + ", ".join(k for k in FIELDS if k not in values))
     if not re.fullmatch(r"#[1-9]\d*", values["Refs"]):

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import copy
 from dataclasses import replace
 import json
@@ -164,3 +165,22 @@ def test_oidc_ticket_rate_limit_cannot_be_reset_by_new_token_expiry(tmp_path):
         store.issue(principal=f"expiry-{i}", run_id="run", transport="sse", rate_principal="stable-identity")
     with pytest.raises(StreamTicketRateLimited):
         store.issue(principal="new-expiry", run_id="run", transport="sse", rate_principal="stable-identity")
+
+
+@pytest.mark.parametrize("segment", [0, 1])
+def test_excessively_nested_jwt_json_returns_401(monkeypatch, tmp_path, signing, segment):
+    enable(monkeypatch)
+    key, jwks = signing
+    strict = replace(settings(tmp_path, strict=True), oidc_issuer=ISSUER,
+                     oidc_audience=AUDIENCE, oidc_jwks_file=str(jwks))
+    parts = token(key).split(".")
+    nested = b"[" * 4000 + b"0" + b"]" * 4000
+    parts[segment] = base64.urlsafe_b64encode(nested).decode().rstrip("=")
+    malformed = ".".join(parts)
+    verifier = OidcVerifier(issuer=ISSUER, audience=AUDIENCE, jwks_file=jwks)
+    with pytest.raises(ValueError):
+        verifier.verify(malformed)
+    with TestClient(build_app(strict)) as client:
+        response = client.get("/projects", headers={"Authorization": "Bearer " + malformed})
+        assert response.status_code == 401
+        assert response.json() == {"detail": "Invalid authentication"}

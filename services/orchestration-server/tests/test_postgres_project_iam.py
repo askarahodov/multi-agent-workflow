@@ -65,6 +65,7 @@ def postgres_url(monkeypatch):
     "test_migration_audit_atomicity_and_no_identity_rebinding",
     "test_database_outage_denies_not_fallback",
     "test_catalog_ownership_and_revocation",
+    "test_catalog_http_scoped_lists_and_details",
 ])
 def test_postgres_iam_api(postgres_url, monkeypatch, tmp_path, scenario):
     getattr(iam_tests, scenario)(monkeypatch, tmp_path)

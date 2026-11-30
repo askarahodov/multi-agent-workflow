@@ -328,3 +328,41 @@ def test_opt_in_stream_ticket_openapi_is_additive_and_scoped(tmp_path):
     assert response["properties"]["expires_in"]["type"] == "integer"
     # All non-ticket routes, DTOs, and metadata must remain unchanged.
     assert enabled == baseline
+
+
+def test_opt_in_iam_catalog_openapi_is_additive_and_read_only(monkeypatch, tmp_path):
+    from shared import auth_middleware
+    monkeypatch.setattr(auth_middleware, "AUTH_ENABLED", True)
+
+    def spec(enabled):
+        return build_app(Settings(
+            database_url=f"sqlite+aiosqlite:///{tmp_path / 'iam-spec.db'}",
+            api_prefix="/api/v1", recover_on_startup=False,
+            stream_tickets_enabled=True, project_iam_enabled=enabled,
+            stream_ticket_database=str(tmp_path / "iam-spec.sqlite"),
+        )).openapi()
+
+    baseline, enabled = spec(False), spec(True)
+    validate(baseline)
+    validate(enabled)
+    added = set()
+    for prefix in ("", "/api/v1"):
+        for collection, dto in (("repositories", "IamRepositoryResponse"),
+                                ("environments", "IamEnvironmentResponse")):
+            url = prefix + "/iam/" + collection
+            for path, response in ((url, "CursorPage_" + dto + "_"),
+                                   (url + "/{resource_id}", dto)):
+                added.add(path)
+                op = enabled["paths"].pop(path)
+                assert set(op) == {"get"}
+                assert {"200", "401", "403", "503"} <= set(op["get"]["responses"])
+                assert op["get"]["responses"]["200"]["content"]["application/json"]["schema"] == {
+                    "$ref": "#/components/schemas/" + response}
+    assert not added.intersection(baseline["paths"])
+    schemas = enabled["components"]["schemas"]
+    for dto, fields in (("IamRepositoryResponse", {"id", "project_id", "provider", "instance", "external_id"}),
+                        ("IamEnvironmentResponse", {"id", "project_id", "name"})):
+        assert set(schemas[dto]["properties"]) == set(schemas[dto]["required"]) == fields
+        schemas.pop(dto)
+        schemas.pop("CursorPage_" + dto + "_")
+    assert enabled == baseline

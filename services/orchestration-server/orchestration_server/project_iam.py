@@ -40,6 +40,7 @@ TASK_READ = re.compile(r"/tasks/([^/]+)(?:/(?:attempts|git-evidence|qa-attestati
 DEFINITION_READ = re.compile(r"/workflows/definitions/([^/]+)(?:/versions)?")
 STREAM = re.compile(r"/workflows/runs/([^/]+)/(events|stream-tickets)")
 LISTS = frozenset({"/projects", "/workspaces", "/contracts", "/workflows/runs", "/workflows/definitions"})
+CATALOG_READ = re.compile(r"/iam/(repositories|environments)(?:/([^/]+))?")
 PUBLIC = frozenset({"/health", "/docs", "/openapi.json", "/redoc", "/docs/oauth2-redirect"})
 
 
@@ -175,11 +176,38 @@ class ProjectIam:
             LOG.error("project_iam authority_unavailable")
             raise HTTPException(503, "Project authority unavailable", headers={"Cache-Control": "no-store"}) from None
 
+    async def list_catalog(self, auth: AuthContext, kind: str, *, project_id: str | None,
+                           after: str | None, limit: int):
+        """Filter by current membership in SQL before applying an ID cursor."""
+        model = {"repository": IamRepository, "environment": IamEnvironment}.get(kind)
+        if model is None or type(limit) is not int or not 1 <= limit <= 200:
+            raise denied()
+        if after is not None and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,35}", after):
+            raise HTTPException(422, "Invalid catalog cursor")
+        access = await self.access(auth)
+        try:
+            async with self._sf() as session:
+                stmt = (select(model).join(IamProjectBinding,
+                        model.project_id == IamProjectBinding.project_id)
+                        .join(Project, Project.id == model.project_id))
+                if not access.platform:
+                    stmt = stmt.where(model.project_id.in_(access.read_projects))
+                if project_id is not None:
+                    stmt = stmt.where(model.project_id == project_id)
+                if after is not None:
+                    stmt = stmt.where(model.id > after)
+                rows = list((await session.scalars(stmt.order_by(model.id).limit(limit + 1))).all())
+                page = rows[:limit]
+                return {"items": page, "next_cursor": page[-1].id if len(rows) > limit else None}
+        except SQLAlchemyError:
+            LOG.error("project_iam authority_unavailable")
+            raise HTTPException(503, "Project authority unavailable", headers={"Cache-Control": "no-store"}) from None
+
     async def read_catalog(self, auth: AuthContext, kind: str, resource_id: str):
         """Resolve a catalog object only with current project membership.
 
-        Internal boundary for future consumers; not an HTTP endpoint, execution
-        grant, or authorization to obtain credentials.
+        Shared read boundary for HTTP and future consumers; not an execution
+        grant or authorization to obtain credentials.
         """
         model = {"repository": IamRepository, "environment": IamEnvironment}.get(kind)
         if model is None:
@@ -229,7 +257,7 @@ class ProjectIam:
         if access.platform:
             return access
         if request.method == "GET":
-            if path in LISTS:
+            if path in LISTS or CATALOG_READ.fullmatch(path):
                 return access
             for kind, pattern in (("run", RUN_READ), ("task", TASK_READ), ("definition", DEFINITION_READ)):
                 match = pattern.fullmatch(path)

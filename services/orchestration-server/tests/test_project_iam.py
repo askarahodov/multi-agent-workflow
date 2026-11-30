@@ -297,3 +297,48 @@ def test_catalog_ownership_and_revocation(monkeypatch, tmp_path):
         finally:
             await engine.dispose()
     asyncio.run(verify())
+
+
+def test_catalog_http_scoped_lists_and_details(monkeypatch, tmp_path):
+    enable(monkeypatch)
+    cfg, doc, projects, *_ = seed(tmp_path)
+    doc.update(schema_version=3, oidc_bindings=[], repositories=[], environments=[])
+    for index, owner in enumerate((0, 1, 0)):
+        doc["repositories"].append({"id": f"repo-{index}", "project_id": projects[owner],
+                                    "provider": "github", "instance": "corp", "external_id": str(index)})
+        doc["environments"].append({"id": f"env-{index}", "project_id": projects[owner],
+                                    "name": f"env-{index}"})
+    asyncio.run(apply(cfg.database_url, doc))
+    with TestClient(build_app(cfg)) as legacy:
+        assert legacy.get("/iam/repositories", headers=headers("root")).status_code == 404
+    with TestClient(build_app(settings(tmp_path, strict=True))) as client:
+        for prefix in ("", "/api/v1"):
+            for collection, stem in (("repositories", "repo"), ("environments", "env")):
+                url = prefix + "/iam/" + collection
+                alice = headers("alice")
+                for user in ("alice", "auditor", "service"):
+                    response = client.get(url, headers=headers(user), params={"limit": 1})
+                    assert response.status_code == 200, response.text
+                    first = response.json()
+                    assert [x["id"] for x in first["items"]] == [stem + "-0"]
+                    assert first["next_cursor"] == stem + "-0"
+                    second = client.get(url, headers=headers(user),
+                                        params={"limit": 1, "after": first["next_cursor"]}).json()
+                    assert [x["id"] for x in second["items"]] == [stem + "-2"]
+                    assert second["next_cursor"] is None
+                assert client.get(url, headers=alice, params={"project_id": projects[1]}).json()["items"] == []
+                assert client.get(url, headers=alice, params={"after": "bad:cursor"}).status_code == 422
+                assert client.get(url, headers=alice, params={"limit": 201}).status_code == 422
+                assert client.get(url + "/" + stem + "-0", headers=alice).status_code == 200
+                foreign = client.get(url + "/" + stem + "-1", headers=alice)
+                missing = client.get(url + "/missing", headers=alice)
+                assert foreign.status_code == missing.status_code == 403
+                assert foreign.json() == missing.json()
+                assert client.get(url, headers=headers("admin-no-grant")).status_code == 403
+                assert len(client.get(url, headers=headers("root")).json()["items"]) == 3
+                assert client.post(url, headers=alice, json={}).status_code == 403
+        revoked = copy.deepcopy(doc)
+        revoked["memberships"] = [g for g in revoked["memberships"] if g["identity_id"] != "alice"]
+        asyncio.run(apply(cfg.database_url, revoked))
+        assert client.get("/iam/repositories", headers=headers("alice")).status_code == 403
+        assert client.get("/iam/environments/env-0", headers=headers("alice")).status_code == 403

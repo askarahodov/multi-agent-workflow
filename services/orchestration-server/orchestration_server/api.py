@@ -81,6 +81,8 @@ from .schemas import (
     ProblemDetail,
     ProjectCreate,
     ProjectResponse,
+    IamRepositoryResponse,
+    IamEnvironmentResponse,
     ReconciliationRequest,
     ReconciliationResponse,
     RecoveryLedgerReport,
@@ -418,6 +420,45 @@ def build_app(settings: Optional[Settings] = None) -> FastAPI:
         request: Request, project_id: Optional[str] = Query(default=None), _auth: AuthContext = Depends(require_read)
     ):
         return await quer().list_workspaces(project_id, project_ids=scoped_projects(request))
+
+    # Catalog routes are additive and exist only with enforced project IAM.
+    # No mutation or credential retrieval endpoint is introduced.
+    if settings.project_iam_enabled:
+        catalog_errors = {
+            401: {"description": "Authentication required"},
+            403: {"description": "Project access denied"},
+            503: {"description": "Project authority unavailable"},
+        }
+
+        @router.get("/iam/repositories", response_model=CursorPage[IamRepositoryResponse],
+                    tags=["iam-catalog"], responses=catalog_errors)
+        async def list_iam_repositories(
+            project_id: Optional[str] = Query(default=None, max_length=36),
+            after: Optional[str] = Query(default=None, max_length=36),
+            limit: int = _CURSOR_LIMIT, _auth: AuthContext = Depends(require_read),
+        ):
+            return await state["project_iam"].list_catalog(
+                _auth, "repository", project_id=project_id, after=after, limit=limit)
+
+        @router.get("/iam/repositories/{resource_id}", response_model=IamRepositoryResponse,
+                    tags=["iam-catalog"], responses=catalog_errors)
+        async def get_iam_repository(resource_id: str, _auth: AuthContext = Depends(require_read)):
+            return await state["project_iam"].read_catalog(_auth, "repository", resource_id)
+
+        @router.get("/iam/environments", response_model=CursorPage[IamEnvironmentResponse],
+                    tags=["iam-catalog"], responses=catalog_errors)
+        async def list_iam_environments(
+            project_id: Optional[str] = Query(default=None, max_length=36),
+            after: Optional[str] = Query(default=None, max_length=36),
+            limit: int = _CURSOR_LIMIT, _auth: AuthContext = Depends(require_read),
+        ):
+            return await state["project_iam"].list_catalog(
+                _auth, "environment", project_id=project_id, after=after, limit=limit)
+
+        @router.get("/iam/environments/{resource_id}", response_model=IamEnvironmentResponse,
+                    tags=["iam-catalog"], responses=catalog_errors)
+        async def get_iam_environment(resource_id: str, _auth: AuthContext = Depends(require_read)):
+            return await state["project_iam"].read_catalog(_auth, "environment", resource_id)
 
     # ---------- contracts ----------
     @router.post(

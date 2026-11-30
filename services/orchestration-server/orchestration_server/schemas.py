@@ -395,3 +395,20 @@ class ProblemDetail(BaseModel):
     detail: str
     instance: Optional[str] = None
     errors: Optional[dict[str, list[str]]] = None
+
+class IamRepositoryResponse(BaseModel):
+    id: str
+    project_id: str
+    provider: str
+    instance: str
+    external_id: str
+
+    model_config = {"from_attributes": True}
+
+
+class IamEnvironmentResponse(BaseModel):
+    id: str
+    project_id: str
+    name: str
+
+    model_config = {"from_attributes": True}

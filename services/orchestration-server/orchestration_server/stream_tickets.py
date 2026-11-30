@@ -156,9 +156,13 @@ class StreamTicketStore:
             raise ValueError("valid principal, run_id and transport are required")
 
     def issue(
-        self, *, principal: str, run_id: str, transport: Transport, ttl_seconds: int = 30
+        self, *, principal: str, run_id: str, transport: Transport, ttl_seconds: int = 30,
+        rate_principal: str | None = None
     ) -> str:
         self._validate(principal, run_id, transport)
+        rate_principal = principal if rate_principal is None else rate_principal
+        if not rate_principal:
+            raise ValueError("rate principal required")
         if isinstance(ttl_seconds, bool) or not isinstance(ttl_seconds, int) or not 0 < ttl_seconds <= 30:
             raise ValueError("ticket TTL must be between 1 and 30 seconds")
         ticket = secrets.token_urlsafe(32)
@@ -172,13 +176,13 @@ class StreamTicketStore:
                     "DELETE FROM stream_tickets WHERE expires_at <= ?", (now,)
                 )
                 connection.execute("DELETE FROM stream_ticket_limits WHERE window_start <= ?", (now - 60.0,))
-                row = connection.execute("SELECT count FROM stream_ticket_limits WHERE principal = ?", (principal,)).fetchone()
+                row = connection.execute("SELECT count FROM stream_ticket_limits WHERE principal = ?", (rate_principal,)).fetchone()
                 if row is not None and row[0] >= 60:
                     raise StreamTicketRateLimited()
                 if row is None:
-                    connection.execute("INSERT INTO stream_ticket_limits (principal, window_start, count) VALUES (?, ?, 1)", (principal, now))
+                    connection.execute("INSERT INTO stream_ticket_limits (principal, window_start, count) VALUES (?, ?, 1)", (rate_principal, now))
                 else:
-                    connection.execute("UPDATE stream_ticket_limits SET count = count + 1 WHERE principal = ?", (principal,))
+                    connection.execute("UPDATE stream_ticket_limits SET count = count + 1 WHERE principal = ?", (rate_principal,))
                 connection.execute(
                     """INSERT INTO stream_tickets
                        (digest, principal, run_id, transport, expires_at)

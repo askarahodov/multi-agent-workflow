@@ -104,6 +104,7 @@ from . import events as event_stream
 from .stream_tickets import StreamTicketStore
 from .stream_ticket_auth import active_stream_authorized, redeem_stream_ticket_principal, resolve_ticket_subject
 from .project_iam import ProjectIam, ticket_subject, resolve_ticket_subject as resolve_iam_ticket_subject
+from .oidc import OidcAuthMiddleware, OidcVerifier, OidcContext
 from .stream_ticket_issuer import StreamTicketIssuer
 from .stream_ticket_router import create_stream_ticket_router
 
@@ -196,7 +197,19 @@ def build_app(settings: Optional[Settings] = None) -> FastAPI:
     state: dict = {}
     if settings.project_iam_enabled and (not auth_policy.AUTH_ENABLED or not settings.stream_tickets_enabled):
         raise ValueError("Project IAM requires authentication and ticket-only streams")
-    ticket_resolver = resolve_iam_ticket_subject if settings.project_iam_enabled else resolve_ticket_subject
+    oidc_config = (settings.oidc_issuer, settings.oidc_audience, settings.oidc_jwks_file)
+    oidc = None
+    if any(value is not None for value in oidc_config):
+        if not settings.project_iam_enabled or not all(oidc_config):
+            raise ValueError("OIDC requires project IAM and complete pinned issuer/audience/JWKS")
+        oidc = OidcVerifier(issuer=settings.oidc_issuer, audience=settings.oidc_audience,
+                            jwks_file=settings.oidc_jwks_file)
+
+    def ticket_resolver(principal):
+        if oidc is not None and principal.startswith("oidc-"):
+            return oidc.resolve_ticket(principal)
+        resolve = resolve_iam_ticket_subject if settings.project_iam_enabled else resolve_ticket_subject
+        return resolve(principal)
     native_claim_policy = read_claim_policy(settings.native_claim_policy_file)
     native_claim_policy.validate_credentials(
         auth_enabled=auth_policy.AUTH_ENABLED, leases_enabled=settings.attempt_lease_enabled,
@@ -264,7 +277,7 @@ def build_app(settings: Optional[Settings] = None) -> FastAPI:
     app.state.stream_tickets_enabled = settings.stream_tickets_enabled
     app.state.stream_ticket_api_prefix = settings.api_prefix.rstrip("/")
     def principal(auth: AuthContext) -> str | None:
-        return credential_digest(auth.api_key) if auth_policy.AUTH_ENABLED else None
+        return credential_digest(auth.api_key) if auth_policy.AUTH_ENABLED and auth.api_key and not isinstance(auth, OidcContext) else None
 
     @app.middleware("http")
     async def scoped_worker_mutations(request: Request, call_next):
@@ -302,7 +315,10 @@ def build_app(settings: Optional[Settings] = None) -> FastAPI:
         return await call_next(request)
 
     # Authenticate before scope checks.
-    app.add_middleware(AuthMiddleware)
+    if oidc is None:
+        app.add_middleware(AuthMiddleware)
+    else:
+        app.add_middleware(OidcAuthMiddleware, verifier=oidc)
     # Add HSTS + HTTP->HTTPS redirect middleware when TLS is enabled (SEC-002)
     add_security_middleware(app, tls_enabled=settings.tls_enabled)
 
@@ -360,6 +376,7 @@ def build_app(settings: Optional[Settings] = None) -> FastAPI:
         issuer = StreamTicketIssuer(
             ticket_store, can_read_run=can_read_run,
             subject_for_auth=ticket_subject if settings.project_iam_enabled else lambda auth: auth.subject,
+            rate_subject_for_auth=(lambda auth: auth.subject if isinstance(auth, OidcContext) else ticket_subject(auth)) if oidc is not None else None,
         )
         router.include_router(create_stream_ticket_router(issuer))
 

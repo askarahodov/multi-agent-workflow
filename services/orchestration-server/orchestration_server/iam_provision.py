@@ -17,8 +17,9 @@ import sys
 from sqlalchemy import delete, select, text
 from sqlalchemy.exc import SQLAlchemyError
 from .db import build_engine, build_session_factory, acquire_schema_lock
-from .models import IamOrganization, IamTeam, IamProjectBinding, IamIdentity, IamMembership, IamPolicyAudit, Project
+from .models import IamOrganization, IamTeam, IamProjectBinding, IamIdentity, IamMembership, IamPolicyAudit, IamOidcBinding, Project
 from .project_iam import SCOPE_ROLES
+from .oidc import subject_digest, identity_marker
 
 IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,35}")
 HEX = re.compile(r"[a-f0-9]{64}")
@@ -51,14 +52,17 @@ def unique_pairs(pairs):
 
 
 def parse_snapshot(document):
-    exact(document, ("schema_version", "organizations", "teams", "projects", "identities", "memberships"))
-    if type(document["schema_version"]) is not int or document["schema_version"] != 1:
+    if type(document) is not dict or type(document.get("schema_version")) is not int or document["schema_version"] not in (1, 2):
         raise ValueError("unsupported IAM snapshot version")
+    fields_base = ("schema_version", "organizations", "teams", "projects", "identities", "memberships")
+    exact(document, fields_base + (("oidc_bindings",) if document["schema_version"] == 2 else ()))
     fields = {
         "organizations": ("id", "name"), "teams": ("id", "organization_id", "name"),
         "projects": ("project_id", "team_id"), "identities": ("id", "key_sha256", "kind", "active"),
         "memberships": ("identity_id", "scope_kind", "scope_id", "role"),
     }
+    if document["schema_version"] == 2:
+        fields["oidc_bindings"] = ("identity_id", "issuer", "subject")
     for key, columns in fields.items():
         rows = document[key]
         if type(rows) is not list or len(rows) > 10000:
@@ -97,8 +101,18 @@ def parse_snapshot(document):
                 raise ValueError("human cannot hold service grant")
         elif len(grants) != 1 or grants[0]["scope_kind"] != "project" or grants[0]["role"] != identity["kind"]:
             raise ValueError("nonhuman identity must have exactly one project grant")
+    external = {}
+    for row in document.get("oidc_bindings", []):
+        ident = identifier(row["identity_id"])
+        subject = subject_digest(row["issuer"], row["subject"])
+        identity = identities.get(ident)
+        if (not identity or identity["kind"] != "human" or ident in external or subject in external.values()
+                or identity["key_sha256"] != identity_marker(subject)
+                or any(g["role"] == "platform-admin" for g in by_identity.get(ident, []))):
+            raise ValueError("invalid or duplicate OIDC identity binding")
+        external[ident] = subject
     if not any(identities[g["identity_id"]]["active"] and g["role"] == "platform-admin"
-               for g in document["memberships"]):
+               and g["identity_id"] not in external for g in document["memberships"]):
         raise ValueError("snapshot needs an active explicit platform administrator")
     return document
 
@@ -123,6 +137,18 @@ async def apply_snapshot(engine, document, operator):
             old_teams = {r.id: r.organization_id for r in (await session.scalars(select(IamTeam))).all()}
             old_orgs = {r.id for r in (await session.scalars(select(IamOrganization))).all()}
             old_identities = {r.id: (r.key_sha256, r.kind) for r in (await session.scalars(select(IamIdentity))).all()}
+            old_external = {r.identity_id: r.subject_sha256 for r in (await session.scalars(select(IamOidcBinding))).all()}
+            new_external = {r["identity_id"]: subject_digest(r["issuer"], r["subject"])
+                            for r in document.get("oidc_bindings", [])}
+            if old_external and document["schema_version"] != 2:
+                raise ValueError("OIDC identity history requires snapshot v2")
+            incoming_ids = {r["id"] for r in document["identities"]}
+            # Retain omitted/revoked bindings. Never switch credential type or
+            # external subject, and never reuse an old subject for another ID.
+            if (any(new_external.get(k) != v for k, v in old_external.items() if k in incoming_ids)
+                    or any(k in old_identities and k not in old_external for k in new_external)
+                    or any(v in old_external.values() and old_external.get(k) != v for k, v in new_external.items())):
+                raise ValueError("OIDC binding replacement is forbidden")
             new_orgs = {r["id"] for r in document["organizations"]}
             new_teams = {r["id"]: r["organization_id"] for r in document["teams"]}
             if (not old_orgs <= new_orgs or any(new_teams.get(k) != v for k, v in old_teams.items())
@@ -160,6 +186,9 @@ async def apply_snapshot(engine, document, operator):
                 else:
                     obj.active = int(row["active"])
             await session.flush()
+            for ident, subject in new_external.items():
+                if ident not in old_external:
+                    session.add(IamOidcBinding(identity_id=ident, subject_sha256=subject))
             session.add_all(IamMembership(**row) for row in document["memberships"])
             payload = json.dumps(document, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
             result = {"projects": len(wanted_projects), "active_identities": sum(r["active"] for r in document["identities"]),

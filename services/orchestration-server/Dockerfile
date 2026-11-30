@@ -27,7 +27,8 @@ RUN /app/.venv/bin/pip install \
     "pydantic>=2.7" \
     "aiosqlite>=0.20" \
     "jsonschema>=4.20" \
-    "httpx>=0.27"
+    "httpx>=0.27" \
+    "PyJWT[crypto]>=2.10.1,<3"
 
 ENV PATH="/app/.venv/bin:${PATH}"
 

@@ -38,6 +38,11 @@ class Settings:
         default_factory=lambda: os.environ.get("ORCH_PROJECT_IAM_ENABLED", "0") == "1"
     )
 
+    # Optional pinned offline OIDC access-token validation; all three or none.
+    oidc_issuer: Optional[str] = field(default_factory=lambda: os.environ.get("ORCH_OIDC_ISSUER"))
+    oidc_audience: Optional[str] = field(default_factory=lambda: os.environ.get("ORCH_OIDC_AUDIENCE"))
+    oidc_jwks_file: Optional[str] = field(default_factory=lambda: os.environ.get("ORCH_OIDC_JWKS_FILE"))
+
     api_prefix: str = field(
         default_factory=lambda: os.environ.get("ORCH_API_PREFIX", "/api/v1")
     )

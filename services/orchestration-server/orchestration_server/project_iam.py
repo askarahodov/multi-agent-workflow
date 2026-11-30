@@ -12,6 +12,7 @@ from dataclasses import dataclass
 import hashlib
 import logging
 import re
+import time
 
 from fastapi import HTTPException
 from sqlalchemy import select
@@ -20,9 +21,11 @@ from sqlalchemy.exc import SQLAlchemyError
 from shared import auth_middleware as auth_policy
 from shared.auth_middleware import AuthContext, Role
 from .models import (
-    IamIdentity, IamMembership, IamOrganization, IamProjectBinding, IamTeam,
+    IamIdentity, IamMembership, IamOrganization, IamProjectBinding, IamTeam, IamOidcBinding,
     Project, WorkflowDefinition, WorkflowRun, Task,
 )
+
+from .oidc import OidcContext, ticket_subject as oidc_ticket_subject
 
 LOG = logging.getLogger(__name__)
 EDIT_ROLES = frozenset({"org-admin", "team-lead", "engineer"})
@@ -45,6 +48,8 @@ def digest(key: str) -> str:
 
 
 def ticket_subject(auth: AuthContext) -> str:
+    if isinstance(auth, OidcContext):
+        return oidc_ticket_subject(auth)
     if not auth.api_key:
         raise PermissionError("missing authenticated credential")
     return "iam-" + digest(auth.api_key)
@@ -83,13 +88,25 @@ class ProjectIam:
         self._sf = session_factory
 
     async def access(self, auth: AuthContext) -> Access:
-        if not auth_policy.AUTH_ENABLED or not auth.api_key or Role.READ not in auth.roles:
+        if not auth_policy.AUTH_ENABLED or Role.READ not in auth.roles:
+            raise denied()
+        oidc = isinstance(auth, OidcContext)
+        if (oidc and time.time() >= auth.expires_at) or (not oidc and not auth.api_key):
             raise denied()
         try:
             async with self._sf() as session:
-                identity = await session.scalar(select(IamIdentity).where(
-                    IamIdentity.key_sha256 == digest(auth.api_key), IamIdentity.active == 1
-                ))
+                if oidc:
+                    stmt = (select(IamIdentity).join(IamOidcBinding,
+                            IamOidcBinding.identity_id == IamIdentity.id)
+                            .where(IamOidcBinding.subject_sha256 == auth.subject_sha256,
+                                   IamIdentity.active == 1, IamIdentity.kind == "human"))
+                else:
+                    stmt = select(IamIdentity).where(
+                        IamIdentity.key_sha256 == digest(auth.api_key), IamIdentity.active == 1,
+                        ~select(IamOidcBinding.identity_id).where(
+                            IamOidcBinding.identity_id == IamIdentity.id).exists()
+                    )
+                identity = await session.scalar(stmt)
                 if identity is None or identity.kind not in {"human", "service", "agent"}:
                     raise denied()
                 grants = list((await session.scalars(select(IamMembership).where(
@@ -103,7 +120,7 @@ class ProjectIam:
                     raise denied()
                 if any(g.role not in SCOPE_ROLES.get(g.scope_kind, ()) for g in grants):
                     raise denied()
-                platform = (identity.kind == "human" and Role.ADMIN in auth.roles
+                platform = (not oidc and identity.kind == "human" and Role.ADMIN in auth.roles
                             and any(g.scope_kind == "platform" and g.scope_id == "platform"
                                     and g.role == "platform-admin" for g in grants))
                 if platform:

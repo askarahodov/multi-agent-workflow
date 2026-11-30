@@ -472,3 +472,10 @@ class IamPolicyAudit(Base):
     policy_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
     summary: Mapped[dict] = mapped_column(JSON, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=now_utc)
+
+
+class IamOidcBinding(Base):
+    """Immutable external subject binding; never authenticate as an API key."""
+    __tablename__ = "iam_oidc_bindings"
+    identity_id: Mapped[str] = mapped_column(ForeignKey("iam_identities.id"), primary_key=True)
+    subject_sha256: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)

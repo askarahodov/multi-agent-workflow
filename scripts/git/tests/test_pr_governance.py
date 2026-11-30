@@ -216,3 +216,26 @@ def test_standalone_long_backtick_run_is_block_not_inline_closer(count):
         gov.metadata(pr("Unmatched inline " + mark + "\n" + mark + "\n" + BODY))
     text = "Unmatched inline " + mark + "\n" + mark + "\nRefs: #999\n" + mark + "\n\n"
     assert gov.metadata(pr(text + BODY)) == "METADATA_PRESENT_NOT_VERIFIED"
+
+
+@pytest.mark.parametrize("prefix", ["## Example: ", "- Example: ", "1. Example: ", "> Example: "])
+def test_inline_code_in_block_start_is_literal(prefix):
+    mark = chr(96)
+    example = prefix + mark + "<!--" + mark + "\n\n"
+    assert gov.metadata(pr(example + BODY)) == "METADATA_PRESENT_NOT_VERIFIED"
+    # No metadata may be recovered from inline examples or a heading.
+    hidden = prefix + mark + "Refs: #999" + mark + "\n\n"
+    with pytest.raises(ValueError, match="missing PR metadata: Refs"):
+        gov.metadata(pr(hidden + BODY.replace("Refs: #345\n", "")))
+
+
+def test_heading_delimiters_do_not_pair_with_next_paragraph():
+    mark = chr(96)
+    text = "## Unmatched " + mark + "\n" + BODY + "literal end" + mark
+    assert gov.metadata(pr(text)) == "METADATA_PRESENT_NOT_VERIFIED"
+
+
+def test_list_multiline_literal_and_separate_paragraph():
+    mark = chr(96)
+    text = "- Example: " + mark + "<!--\n  literal" + mark + "\n\n"
+    assert gov.metadata(pr(text + BODY)) == "METADATA_PRESENT_NOT_VERIFIED"

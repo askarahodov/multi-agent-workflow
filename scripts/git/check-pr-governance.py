@@ -103,14 +103,24 @@ def inline_closers(lines):
     pairs = {}
     for row in range(len(lines) - 1, -1, -1):
         line = lines[row]
-        if not line.strip() or opening_fence(line) or BLOCK_START.match(line):
+        if not line.strip() or opening_fence(line):
             following.clear()
             continue
+        # Block starts terminate the preceding paragraph, not inline parsing
+        # within their own content. ATX headings are single-line; list/quote
+        # starts can have continuation lines. Never link from the previous
+        # paragraph into a new block.
+        starts_block = BLOCK_START.match(line) is not None
+        heading = re.match(r"^ {0,3}#{1,6}(?:[ \t]|$)", line)
+        if heading:
+            following.clear()
         for match in reversed(list(TICKS.finditer(line))):
             count = len(match[0])
             if count in following:
                 pairs[(row, match.start())] = following[count]
             following[count] = (row, match.end())
+        if starts_block:
+            following.clear()
     return pairs
 
 

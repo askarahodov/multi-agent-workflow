@@ -239,3 +239,41 @@ def test_list_multiline_literal_and_separate_paragraph():
     mark = chr(96)
     text = "- Example: " + mark + "<!--\n  literal" + mark + "\n\n"
     assert gov.metadata(pr(text + BODY)) == "METADATA_PRESENT_NOT_VERIFIED"
+
+
+@pytest.mark.parametrize("prefix", ["> ", ">> ", "> > ", "  > "])
+@pytest.mark.parametrize("length", [1, 2, 4])
+def test_multiline_inline_inside_explicit_quote(prefix, length):
+    mark = chr(96) * length
+    text = prefix + "Example: " + mark + "<!--\n" + prefix + "literal" + mark + "\n\n"
+    assert gov.metadata(pr(text + BODY)) == "METADATA_PRESENT_NOT_VERIFIED"
+    hidden = "\n".join(prefix + line for line in BODY.splitlines()) + "\n\n"
+    with pytest.raises(ValueError, match="missing PR metadata"):
+        gov.metadata(pr(hidden))
+    assert gov.metadata(pr(hidden + BODY)) == "METADATA_PRESENT_NOT_VERIFIED"
+
+
+@pytest.mark.parametrize("prefix", ["> ", "> > "])
+def test_quoted_fence_and_comment_do_not_escape_container(prefix):
+    quoted = prefix + "~~~html\n" + prefix + "<!--\n" + prefix + "Refs: #999\n" + prefix + "~~~\n\n"
+    assert gov.metadata(pr(quoted + BODY)) == "METADATA_PRESENT_NOT_VERIFIED"
+    with pytest.raises(ValueError, match="missing PR metadata: Refs"):
+        gov.metadata(pr(quoted + BODY.replace("Refs: #345\n", "")))
+    assert gov.metadata(pr(prefix + "<!-- unclosed in quote\n\n" + BODY)) == "METADATA_PRESENT_NOT_VERIFIED"
+
+
+def test_quote_boundaries_do_not_close_root_literal_blocks():
+    mark = chr(96)
+    text = "Example: " + mark + "<!--" + mark + "\n\n~~~\n> ~~~\n" + BODY + "~~~\n"
+    with pytest.raises(ValueError, match="missing PR metadata"):
+        gov.metadata(pr(text))
+    text = "<!--\n> -->\n" + BODY
+    assert gov.metadata(pr(text)) == "METADATA_PRESENT_NOT_VERIFIED"
+
+
+def test_quote_blank_and_depth_boundaries_reset_inline_pairs():
+    mark = chr(96)
+    lines = ["> Example: " + mark, ">", "> literal" + mark, "", "Refs: #345"]
+    assert (0, len("> Example: ")) not in gov.inline_closers(lines)
+    lines = ["> Example: " + mark, "> > literal" + mark, "", "Refs: #345"]
+    assert (0, len("> Example: ")) not in gov.inline_closers(lines)

@@ -97,19 +97,34 @@ def opening_fence(line):
     return match if match and (match[1][0] != chr(96) or chr(96) not in match[2]) else None
 
 
+QUOTE_PREFIX = re.compile(r" {0,3}>[ \t]?")
+
+
+def quote_content(line):
+    """Return the explicit quote depth and content, preserving source offsets."""
+    depth = offset = 0
+    while (match := QUOTE_PREFIX.match(line, offset)) is not None:
+        offset = match.end()
+        depth += 1
+    return depth, offset, line[offset:]
+
+
 def inline_closers(lines):
     """Map each maximal run to the next equal-length run in the same block."""
     following = {}
     pairs = {}
+    next_depth = None
     for row in range(len(lines) - 1, -1, -1):
-        line = lines[row]
+        depth, offset, line = quote_content(lines[row])
+        if depth != next_depth:
+            following.clear()
+        next_depth = depth
         if not line.strip() or opening_fence(line):
             following.clear()
             continue
-        # Block starts terminate the preceding paragraph, not inline parsing
-        # within their own content. ATX headings are single-line; list/quote
-        # starts can have continuation lines. Never link from the previous
-        # paragraph into a new block.
+        # Consecutive lines with the same quote depth form one container.
+        # Strip its markers only for lexical analysis, not field extraction.
+        # Headings are single-line; new list items interrupt a paragraph.
         starts_block = BLOCK_START.match(line) is not None
         heading = re.match(r"^ {0,3}#{1,6}(?:[ \t]|$)", line)
         if heading:
@@ -117,8 +132,8 @@ def inline_closers(lines):
         for match in reversed(list(TICKS.finditer(line))):
             count = len(match[0])
             if count in following:
-                pairs[(row, match.start())] = following[count]
-            following[count] = (row, match.end())
+                pairs[(row, offset + match.start())] = following[count]
+            following[count] = (row, offset + match.end())
         if starts_block:
             following.clear()
     return pairs
@@ -143,11 +158,25 @@ def plain_lines(body):
     fenced = None
     comment = False
     inline_end = None
+    scope = 0
     for row, line in enumerate(lines):
-        i = 0
-        marked = False
+        depth, offset, content = quote_content(line)
+        # A top-level literal block contains its lines verbatim, including
+        # apparent quote markers. Inside an explicit quote, literal state
+        # belongs to that container, never to the following top-level block.
+        root_literal = scope == 0 and (fenced is not None or comment or inline_end is not None)
+        if not root_literal and scope != depth:
+            if scope:
+                fenced = None
+                comment = False
+                inline_end = None
+            scope = depth
+        if root_literal:
+            offset, content = 0, line
+        i = offset
+        marked = scope > 0
         if fenced is not None:
-            fence = FENCE.match(line)
+            fence = FENCE.match(content)
             if (fence and fence[1][0] == fenced[0] and len(fence[1]) >= len(fenced)
                     and not fence[2].strip()):
                 fenced = None
@@ -165,12 +194,12 @@ def plain_lines(body):
             i = end + 3
             comment = False
             marked = True
-        if not marked:
-            fence = opening_fence(line)
+        if i == offset and not comment and inline_end is None:
+            fence = opening_fence(content)
             if fence:
                 fenced = fence[1]
                 continue
-            if line.startswith(("    ", "\t")):
+            if content.startswith(("    ", "\t")):
                 continue
         while i < len(line):
             if line.startswith("<!--", i) and not escaped(line, i):
@@ -196,7 +225,7 @@ def plain_lines(body):
             i += 1
         if not marked and not comment and inline_end is None:
             yield line
-    if comment or fenced:
+    if scope == 0 and (comment or fenced):
         raise ValueError("unclosed PR comment or code fence")
 
 

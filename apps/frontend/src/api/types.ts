@@ -400,7 +400,27 @@ export interface ProblemDetails {
  */
 export type StreamTicketTransport = 'sse' | 'websocket';
 
+export interface IamRepository {
+  id: string;
+  project_id: string;
+  provider: string;
+  instance: string;
+  external_id: string;
+}
+
+export interface IamEnvironment {
+  id: string;
+  project_id: string;
+  name: string;
+}
+
+export type IamCatalogParams = CursorParams & { projectId: string };
+
 export interface ApiAdapter {
+  /** Optional opt-in IAM routes. Offline adapters must not simulate authorization. */
+  listIamRepositories?(params: IamCatalogParams): Promise<CursorPage<IamRepository>>;
+  listIamEnvironments?(params: IamCatalogParams): Promise<CursorPage<IamEnvironment>>;
+
   listWorkflows(params?: CursorParams): Promise<CursorPage<WorkflowDefinitionDTO>>;
   getWorkflow(id: WorkflowDefinitionId): Promise<WorkflowDefinitionDTO>;
   createWorkflow(request: CreateWorkflowRequest): Promise<WorkflowDefinitionDTO>;

@@ -127,6 +127,18 @@ describe('HttpAdapter (fetch mocked)', () => {
     expect(result.version).toBe(1);
   });
 
+  it('uses the shared authenticated transport for scoped IAM catalog pages', async () => {
+    installFetch(() => jsonResponse(200, { items: [], next_cursor: null }));
+    const client = new HttpAdapter({ baseUrl: BASE_URL, tokenProvider: () => 'test-token' });
+    await client.listIamRepositories({ projectId: 'project-a', limit: 50, after: 'repo-1' });
+    await client.listIamEnvironments({ projectId: 'project-a', limit: 50 });
+    expect(captured.map((r) => r.url)).toEqual([
+      BASE_URL + '/iam/repositories?after=repo-1&limit=50&project_id=project-a',
+      BASE_URL + '/iam/environments?limit=50&project_id=project-a',
+    ]);
+    expect(captured.every((r) => r.method === 'GET' && r.headers.Authorization === 'Bearer test-token')).toBe(true);
+  });
+
   it('getWorkflow issues GET /workflows/definitions/{id}', async () => {
     installFetch(() =>
       jsonResponse(200, {

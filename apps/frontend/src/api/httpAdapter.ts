@@ -10,6 +10,9 @@
 
 import type {
   AgentRegister,
+  IamRepository,
+  IamEnvironment,
+  IamCatalogParams,
   AgentResponse,
   AgentDefinitionRef,
   ApiAdapter,
@@ -222,6 +225,14 @@ export class HttpAdapter implements ApiAdapter {
 
   createContract(request: ContractCreate): Promise<ContractResponse> {
     return this.request<ContractResponse>('POST', '/contracts', request);
+  }
+
+  listIamRepositories(params: IamCatalogParams): Promise<CursorPage<IamRepository>> {
+    return this.request('GET', '/iam/repositories', undefined, params);
+  }
+
+  listIamEnvironments(params: IamCatalogParams): Promise<CursorPage<IamEnvironment>> {
+    return this.request('GET', '/iam/environments', undefined, params);
   }
 
   listProjects(): Promise<ProjectResponse[]> {

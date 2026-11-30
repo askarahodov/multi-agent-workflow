@@ -479,3 +479,25 @@ class IamOidcBinding(Base):
     __tablename__ = "iam_oidc_bindings"
     identity_id: Mapped[str] = mapped_column(ForeignKey("iam_identities.id"), primary_key=True)
     subject_sha256: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+
+
+class IamRepository(Base):
+    """Stable external repository identity, not a credential or clone URL."""
+    __tablename__ = "iam_repositories"
+    __table_args__ = (
+        UniqueConstraint("provider", "instance", "external_id", name="uq_iam_repository_external"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("iam_project_bindings.project_id"), nullable=False, index=True)
+    provider: Mapped[str] = mapped_column(String(36), nullable=False)
+    instance: Mapped[str] = mapped_column(String(36), nullable=False)
+    external_id: Mapped[str] = mapped_column(String(128), nullable=False)
+
+
+class IamEnvironment(Base):
+    """Project-owned deployment target identifier; grants no deployment rights."""
+    __tablename__ = "iam_environments"
+    __table_args__ = (UniqueConstraint("project_id", "name", name="uq_iam_environment_name"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("iam_project_bindings.project_id"), nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(36), nullable=False)

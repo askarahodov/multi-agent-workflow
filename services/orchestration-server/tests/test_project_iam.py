@@ -229,3 +229,71 @@ def test_database_outage_denies_not_fallback(monkeypatch, tmp_path):
         asyncio.run(break_authority())
         assert c.get("/projects", headers=headers("alice")).status_code == 503
         assert c.get("/projects", headers=headers("root")).status_code == 503
+
+
+def test_catalog_ownership_and_revocation(monkeypatch, tmp_path):
+    from fastapi import HTTPException
+    from shared.auth_middleware import AuthContext, Role
+    from orchestration_server.project_iam import ProjectIam
+
+    enable(monkeypatch)
+    cfg, legacy, projects, *_ = seed(tmp_path)
+    doc = copy.deepcopy(legacy)
+    doc.update(schema_version=3, oidc_bindings=[],
+               repositories=[
+                   {"id": "repo-a", "project_id": projects[0], "provider": "github",
+                    "instance": "corp", "external_id": "101"},
+                   {"id": "repo-b", "project_id": projects[1], "provider": "github",
+                    "instance": "corp", "external_id": "102"}],
+               environments=[
+                   {"id": "env-a", "project_id": projects[0], "name": "dev"},
+                   {"id": "env-b", "project_id": projects[1], "name": "dev"}])
+
+    async def verify():
+        engine = build_engine(cfg.database_url)
+        try:
+            result = await apply_snapshot(engine, doc, "test-operator")
+            assert result["repositories"] == result["environments"] == 2
+            iam = ProjectIam(build_session_factory(engine))
+            alice = AuthContext(api_key=KEYS["alice"], roles={Role.READ, Role.WRITE}, subject="alice")
+            service = AuthContext(api_key=KEYS["service"], roles={Role.READ}, subject="service")
+            for ctx in (alice, service):
+                for kind, allowed, foreign in (("repository", "repo-a", "repo-b"),
+                                               ("environment", "env-a", "env-b")):
+                    assert (await iam.read_catalog(ctx, kind, allowed)).project_id == projects[0]
+                    for denied_id in (foreign, "missing"):
+                        with pytest.raises(HTTPException) as exc:
+                            await iam.read_catalog(ctx, kind, denied_id)
+                        assert exc.value.status_code == 403
+            with pytest.raises(ValueError, match="requires snapshot v3"):
+                await apply_snapshot(engine, legacy, "test-operator")
+            for collection in ("repositories", "environments"):
+                moved = copy.deepcopy(doc)
+                moved[collection][0]["project_id"] = projects[1]
+                if collection == "environments":
+                    moved[collection][0]["name"] = "other"
+                with pytest.raises(ValueError, match="ownership"):
+                    await apply_snapshot(engine, moved, "test-operator")
+                removed = copy.deepcopy(doc)
+                removed[collection].pop(0)
+                with pytest.raises(ValueError, match="ownership"):
+                    await apply_snapshot(engine, removed, "test-operator")
+                duplicate = copy.deepcopy(doc)
+                duplicate[collection].append({**duplicate[collection][0], "id": "duplicate"})
+                with pytest.raises(ValueError, match="duplicate"):
+                    parse_snapshot(duplicate)
+            invalid = copy.deepcopy(doc)
+            invalid["repositories"][0]["external_id"] = "https://example.test/repo"
+            with pytest.raises(ValueError, match="external identifier"):
+                parse_snapshot(invalid)
+            assert (await iam.read_catalog(alice, "repository", "repo-a")).project_id == projects[0]
+            revoked = copy.deepcopy(doc)
+            revoked["memberships"] = [g for g in revoked["memberships"] if g["identity_id"] != "alice"]
+            await apply_snapshot(engine, revoked, "test-operator")
+            for kind, rid in (("repository", "repo-a"), ("environment", "env-a")):
+                with pytest.raises(HTTPException) as exc:
+                    await iam.read_catalog(alice, kind, rid)
+                assert exc.value.status_code == 403
+        finally:
+            await engine.dispose()
+    asyncio.run(verify())

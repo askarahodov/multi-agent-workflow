@@ -21,7 +21,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from shared import auth_middleware as auth_policy
 from shared.auth_middleware import AuthContext, Role
 from .models import (
-    IamIdentity, IamMembership, IamOrganization, IamProjectBinding, IamTeam, IamOidcBinding,
+    IamIdentity, IamMembership, IamOrganization, IamProjectBinding, IamTeam, IamOidcBinding, IamRepository, IamEnvironment,
     Project, WorkflowDefinition, WorkflowRun, Task,
 )
 
@@ -171,6 +171,32 @@ class ProjectIam:
                 else:
                     raise denied()
                 return await session.scalar(stmt)
+        except SQLAlchemyError:
+            LOG.error("project_iam authority_unavailable")
+            raise HTTPException(503, "Project authority unavailable", headers={"Cache-Control": "no-store"}) from None
+
+    async def read_catalog(self, auth: AuthContext, kind: str, resource_id: str):
+        """Resolve a catalog object only with current project membership.
+
+        Internal boundary for future consumers; not an HTTP endpoint, execution
+        grant, or authorization to obtain credentials.
+        """
+        model = {"repository": IamRepository, "environment": IamEnvironment}.get(kind)
+        if model is None:
+            raise denied()
+        access = await self.access(auth)
+        try:
+            async with self._sf() as session:
+                stmt = (select(model).join(IamProjectBinding,
+                        model.project_id == IamProjectBinding.project_id)
+                        .join(Project, Project.id == model.project_id)
+                        .where(model.id == resource_id))
+                if not access.platform:
+                    stmt = stmt.where(model.project_id.in_(access.read_projects))
+                obj = await session.scalar(stmt)
+                if obj is None:
+                    raise denied()
+                return obj
         except SQLAlchemyError:
             LOG.error("project_iam authority_unavailable")
             raise HTTPException(503, "Project authority unavailable", headers={"Cache-Control": "no-store"}) from None

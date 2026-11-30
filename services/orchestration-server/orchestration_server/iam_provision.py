@@ -17,7 +17,7 @@ import sys
 from sqlalchemy import delete, select, text
 from sqlalchemy.exc import SQLAlchemyError
 from .db import build_engine, build_session_factory, acquire_schema_lock
-from .models import IamOrganization, IamTeam, IamProjectBinding, IamIdentity, IamMembership, IamPolicyAudit, IamOidcBinding, Project
+from .models import IamOrganization, IamTeam, IamProjectBinding, IamIdentity, IamMembership, IamPolicyAudit, IamOidcBinding, IamRepository, IamEnvironment, Project
 from .project_iam import SCOPE_ROLES
 from .oidc import subject_digest, identity_marker
 
@@ -52,17 +52,22 @@ def unique_pairs(pairs):
 
 
 def parse_snapshot(document):
-    if type(document) is not dict or type(document.get("schema_version")) is not int or document["schema_version"] not in (1, 2):
+    if type(document) is not dict or type(document.get("schema_version")) is not int or document["schema_version"] not in (1, 2, 3):
         raise ValueError("unsupported IAM snapshot version")
     fields_base = ("schema_version", "organizations", "teams", "projects", "identities", "memberships")
-    exact(document, fields_base + (("oidc_bindings",) if document["schema_version"] == 2 else ()))
+    version = document["schema_version"]
+    exact(document, fields_base + (("oidc_bindings",) if version >= 2 else ())
+          + (("repositories", "environments") if version == 3 else ()))
     fields = {
         "organizations": ("id", "name"), "teams": ("id", "organization_id", "name"),
         "projects": ("project_id", "team_id"), "identities": ("id", "key_sha256", "kind", "active"),
         "memberships": ("identity_id", "scope_kind", "scope_id", "role"),
     }
-    if document["schema_version"] == 2:
+    if version >= 2:
         fields["oidc_bindings"] = ("identity_id", "issuer", "subject")
+    if version == 3:
+        fields["repositories"] = ("id", "project_id", "provider", "instance", "external_id")
+        fields["environments"] = ("id", "project_id", "name")
     for key, columns in fields.items():
         rows = document[key]
         if type(rows) is not list or len(rows) > 10000:
@@ -85,6 +90,26 @@ def parse_snapshot(document):
         raise ValueError("duplicate IAM identity or scope")
     if any(org not in orgs for org, _ in teams.values()) or any(team not in teams for team in projects.values()):
         raise ValueError("orphaned IAM scope")
+    # Catalog entries use opaque stable identifiers, never clone URLs or secrets.
+    for collection, keys in (("repositories", ("provider", "instance", "external_id")),
+                             ("environments", ("project_id", "name"))):
+        ids, natural_keys = set(), set()
+        for row in document.get(collection, []):
+            rid, project = identifier(row["id"]), identifier(row["project_id"])
+            if collection == "repositories":
+                for field in ("provider", "instance"):
+                    if identifier(row[field]) != row[field].lower():
+                        raise ValueError("repository provider and instance must be lowercase identifiers")
+                external = row["external_id"]
+                if type(external) is not str or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", external):
+                    raise ValueError("invalid repository external identifier")
+            elif identifier(row["name"]) != row["name"].lower():
+                raise ValueError("environment name must be a lowercase identifier")
+            natural = tuple(row[k] for k in keys)
+            if project not in projects or rid in ids or natural in natural_keys:
+                raise ValueError("invalid or duplicate IAM catalog ownership")
+            ids.add(rid)
+            natural_keys.add(natural)
     seen, by_identity = set(), {}
     scope_ids = {"platform": {"platform"}, "organization": orgs, "team": teams, "project": projects}
     for row in document["memberships"]:
@@ -140,8 +165,21 @@ async def apply_snapshot(engine, document, operator):
             old_external = {r.identity_id: r.subject_sha256 for r in (await session.scalars(select(IamOidcBinding))).all()}
             new_external = {r["identity_id"]: subject_digest(r["issuer"], r["subject"])
                             for r in document.get("oidc_bindings", [])}
-            if old_external and document["schema_version"] != 2:
+            if old_external and document["schema_version"] < 2:
                 raise ValueError("OIDC identity history requires snapshot v2")
+            # Existing catalog ownership and natural identifiers are immutable.
+            for collection, model, columns in (
+                ("repositories", IamRepository, ("project_id", "provider", "instance", "external_id")),
+                ("environments", IamEnvironment, ("project_id", "name")),
+            ):
+                old = {obj.id: tuple(getattr(obj, key) for key in columns)
+                       for obj in (await session.scalars(select(model))).all()}
+                wanted = {row["id"]: tuple(row[key] for key in columns)
+                          for row in document.get(collection, [])}
+                if old and document["schema_version"] < 3:
+                    raise ValueError("catalog history requires snapshot v3")
+                if any(wanted.get(key) != value for key, value in old.items()):
+                    raise ValueError("existing catalog ownership cannot be moved or removed")
             incoming_ids = {r["id"] for r in document["identities"]}
             # Retain omitted/revoked bindings. Never switch credential type or
             # external subject, and never reuse an old subject for another ID.
@@ -175,6 +213,11 @@ async def apply_snapshot(engine, document, operator):
                 if row["project_id"] not in old_bindings:
                     session.add(IamProjectBinding(**row))
             await session.flush()
+            for collection, model in (("repositories", IamRepository), ("environments", IamEnvironment)):
+                for row in document.get(collection, []):
+                    if await session.get(model, row["id"]) is None:
+                        session.add(model(**row))
+            await session.flush()
             await session.execute(delete(IamMembership))
             # Retain revoked identities, no ID/key reuse.
             for obj in (await session.scalars(select(IamIdentity))).all():
@@ -193,6 +236,8 @@ async def apply_snapshot(engine, document, operator):
             payload = json.dumps(document, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
             result = {"projects": len(wanted_projects), "active_identities": sum(r["active"] for r in document["identities"]),
                       "memberships": len(document["memberships"])}
+            if document["schema_version"] == 3:
+                result.update(repositories=len(document["repositories"]), environments=len(document["environments"]))
             session.add(IamPolicyAudit(operator=operator, policy_sha256=hashlib.sha256(payload.encode()).hexdigest(),
                                        summary=result))
             await session.commit()

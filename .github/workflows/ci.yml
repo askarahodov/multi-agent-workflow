@@ -104,6 +104,13 @@ jobs:
         env:
           MAW_TEST_POSTGRES_URL: postgresql+asyncpg://ci:ci_disposable_only@127.0.0.1:5432/orchestration_ci
         run: python -m pytest tests/test_postgres_schema_upgrade.py -q
+      - name: Check real PostgreSQL IAM and OIDC isolation and migration
+        working-directory: services/orchestration-server
+        env:
+          MAW_TEST_POSTGRES_URL: postgresql+asyncpg://ci:ci_disposable_only@127.0.0.1:5432/orchestration_ci
+        run: |
+          test -n "$MAW_TEST_POSTGRES_URL"
+          python -m pytest tests/test_postgres_project_iam.py -q
       - name: Check real PostgreSQL profile budget and numeric reservations
         working-directory: services/agent-management
         env:

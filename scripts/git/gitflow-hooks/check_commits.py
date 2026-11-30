@@ -89,13 +89,27 @@ def _is_merge(repo: Path, sha: str) -> bool:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="check_commits.py", description=__doc__)
-    parser.add_argument("base", help="base sha (exclusive)")
-    parser.add_argument("head", help="head sha (inclusive)")
+    parser.add_argument("base", nargs="?", help="base sha (exclusive)")
+    parser.add_argument("head", nargs="?", help="head sha (inclusive)")
+    parser.add_argument("--subject", help="validate the exact proposed squash subject without writing Git refs")
     parser.add_argument("--repo", type=Path, default=Path.cwd())
     parser.add_argument("--allow-merge", action="store_true", help="do not skip merge commits")
     args = parser.parse_args(argv)
 
     repo = args.repo.resolve()
+    if args.subject is not None:
+        if args.base is not None or args.head is not None or args.allow_merge:
+            parser.error("--subject cannot be combined with a commit range")
+        subject = args.subject
+        if (not (repo / "AGENT_GITFLOW_RULES.md").is_file()
+                or any(ord(c) < 32 or ord(c) == 127 for c in subject)
+                or not re.fullmatch(load_pattern(repo), subject)):
+            print("GF-04: proposed squash subject rejected", file=sys.stderr)
+            return 1
+        print("GF-04: proposed squash subject complies")
+        return 0
+    if args.base is None or args.head is None:
+        parser.error("base and head are required unless --subject is supplied")
     if not (repo / ".git").exists() and not (repo / ".git").is_file():
         try:
             _git(repo, ["rev-parse", "--git-dir"])

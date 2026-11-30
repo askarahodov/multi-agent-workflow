@@ -333,6 +333,23 @@
         "services/quality-gates/tests/fixtures/agent-evals-v1.json",
         "docs/governance/role-passports.json"
       ]
+    },
+    {
+      "document": "docs/governance/github-ownership.md",
+      "files": [
+        ".github/CONTRIBUTING.md",
+        ".github/SECURITY.md",
+        ".github/PULL_REQUEST_TEMPLATE.md",
+        ".github/ISSUE_TEMPLATE/feature.md",
+        ".github/ISSUE_TEMPLATE/bug.md",
+        ".github/ISSUE_TEMPLATE/rfc.md",
+        ".github/ISSUE_TEMPLATE/security-reporting.md",
+        "scripts/git/gitflow-hooks/check_commits.py",
+        "scripts/git/check-pr-governance.py",
+        "scripts/git/tests/test_pr_governance.py",
+        ".github/workflows/gitflow-policy.yml",
+        ".github/workflows/quality-gate.yml"
+      ]
     }
   ]
 }

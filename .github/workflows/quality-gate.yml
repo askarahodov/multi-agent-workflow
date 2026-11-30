@@ -19,6 +19,7 @@ on:
   push:
     branches: [main, develop]
   pull_request:
+    types: [opened, reopened, synchronize, ready_for_review, edited, converted_to_draft]
 
 # Superseded PR revisions should not consume CI capacity; protected pushes
 # retain their full verification and are never auto-cancelled.
@@ -526,6 +527,15 @@ jobs:
         run: |
           node --test scripts/check-contract-evolution.test.mjs
           node scripts/check-contract-evolution.mjs
+      - name: Validate contribution templates and applicable PR metadata
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            python3 scripts/git/check-pr-governance.py --event "$GITHUB_EVENT_PATH"
+          else
+            python3 scripts/git/check-pr-governance.py
+          fi
 
   quality-gate:
     name: quality gate

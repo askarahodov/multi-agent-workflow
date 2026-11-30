@@ -104,6 +104,7 @@ jobs:
         env:
           BASE: ${{ steps.branch.outputs.base }}
           HEAD: ${{ github.sha }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
           # Run the canonical checker (scripts/git/gitflow-hooks/check_commits.py)
@@ -116,6 +117,24 @@ jobs:
           git worktree add -q --detach "$tmp/base" "$BASE"
           python3 "$tmp/base/scripts/git/gitflow-hooks/check_commits.py" \
             "$BASE" "$HEAD" --repo "$tmp/base"
+          # GitHub may use the PR title as the default squash subject.
+          # The caller can still override it; validate the exact override
+          # separately with check_commits.py --subject before merge.
+          # Read the real event as data; never interpolate title into shell.
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            python3 - "$tmp/base" <<'PY'
+          import json, os, re, runpy, sys
+          from pathlib import Path
+          base = Path(sys.argv[1])
+          policy = runpy.run_path(str(base / "scripts/git/gitflow-hooks/check_commits.py"))
+          with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as f:
+              title = json.load(f)["pull_request"]["title"]
+          if (not isinstance(title, str) or any(ord(c) < 32 or ord(c) == 127 for c in title)
+                  or not re.fullmatch(policy["load_pattern"](base), title)):
+              sys.exit("GF-04: PR title is not a valid default squash subject")
+          print("GF-04: default squash subject complies")
+          PY
+          fi
 
       - name: Validate policy schema / rules version match (L1)
         run: |

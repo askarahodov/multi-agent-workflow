@@ -48,3 +48,5 @@
 ## Agent Evals #341
 
 Зарегистрировано руководство Agent Evals (draft); 167 документов, 33 checked examples, 40 historical originals сохранены. Синтетический baseline не подтверждает live quality.
+
+#323: добавлен draft project IAM (168 документов, 34 checked examples); прежние 40 исторических оригиналов сохранены. Production/SSO/UI приёмка не подтверждена.

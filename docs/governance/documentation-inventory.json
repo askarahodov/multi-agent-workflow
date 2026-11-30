@@ -315,6 +315,15 @@
       "version": "8fd7d5f7881ded3dc3b99a946ce016b562b9ee51"
     },
     {
+      "path": "docs/architecture/project-iam.md",
+      "owner": "Workflow engine",
+      "status": "draft",
+      "language": "ru",
+      "reason": "Opt-in IAM source and migration instructions; OIDC/runtime/UI acceptance pending.",
+      "review": "UNKNOWN",
+      "version": "PR-323"
+    },
+    {
       "path": "docs/architecture/safe-worker-recovery.md",
       "owner": "Workflow engine",
       "status": "canonical",

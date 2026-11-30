@@ -413,3 +413,62 @@ class RunReleaseApproval(Base):
     approved_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=now_utc,
     )
+
+
+# Corporate IAM uses additive tables. Existing project IDs and data rows
+# remain untouched; an unassigned project has no tenant visibility.
+class IamOrganization(Base):
+    __tablename__ = "iam_organizations"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+
+
+class IamTeam(Base):
+    __tablename__ = "iam_teams"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    organization_id: Mapped[str] = mapped_column(ForeignKey("iam_organizations.id"), nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+
+
+class IamProjectBinding(Base):
+    __tablename__ = "iam_project_bindings"
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), primary_key=True)
+    team_id: Mapped[str] = mapped_column(ForeignKey("iam_teams.id"), nullable=False, index=True)
+
+
+class IamIdentity(Base):
+    __tablename__ = "iam_identities"
+    __table_args__ = (
+        CheckConstraint("kind IN ('human','service','agent')", name="ck_iam_identity_kind"),
+        CheckConstraint("active IN (0,1)", name="ck_iam_identity_active"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    key_sha256: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    active: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+
+
+class IamMembership(Base):
+    __tablename__ = "iam_memberships"
+    __table_args__ = (
+        CheckConstraint(
+            "(scope_kind = 'platform' AND scope_id = 'platform' AND role = 'platform-admin') OR "
+            "(scope_kind = 'organization' AND role = 'org-admin') OR "
+            "(scope_kind = 'team' AND role IN ('team-lead','engineer','auditor')) OR "
+            "(scope_kind = 'project' AND role IN ('team-lead','engineer','auditor','service','agent'))",
+            name="ck_iam_membership_scope_role",
+        ),
+    )
+    identity_id: Mapped[str] = mapped_column(ForeignKey("iam_identities.id"), primary_key=True)
+    scope_kind: Mapped[str] = mapped_column(String(16), primary_key=True)
+    scope_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    role: Mapped[str] = mapped_column(String(24), nullable=False)
+
+
+class IamPolicyAudit(Base):
+    __tablename__ = "iam_policy_audit"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    operator: Mapped[str] = mapped_column(String(128), nullable=False)
+    policy_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    summary: Mapped[dict] = mapped_column(JSON, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=now_utc)

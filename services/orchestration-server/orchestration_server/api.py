@@ -102,7 +102,8 @@ from .published_graph import compile_published_graph
 from .published_preflight import inspect_published_run
 from . import events as event_stream
 from .stream_tickets import StreamTicketStore
-from .stream_ticket_auth import active_stream_authorized, redeem_stream_ticket_principal
+from .stream_ticket_auth import active_stream_authorized, redeem_stream_ticket_principal, resolve_ticket_subject
+from .project_iam import ProjectIam, ticket_subject, resolve_ticket_subject as resolve_iam_ticket_subject
 from .stream_ticket_issuer import StreamTicketIssuer
 from .stream_ticket_router import create_stream_ticket_router
 
@@ -193,6 +194,9 @@ def _websocket_stream_options(query) -> tuple[int, int | None, float, float | No
 def build_app(settings: Optional[Settings] = None) -> FastAPI:
     settings = settings or get_settings()
     state: dict = {}
+    if settings.project_iam_enabled and (not auth_policy.AUTH_ENABLED or not settings.stream_tickets_enabled):
+        raise ValueError("Project IAM requires authentication and ticket-only streams")
+    ticket_resolver = resolve_iam_ticket_subject if settings.project_iam_enabled else resolve_ticket_subject
     native_claim_policy = read_claim_policy(settings.native_claim_policy_file)
     native_claim_policy.validate_credentials(
         auth_enabled=auth_policy.AUTH_ENABLED, leases_enabled=settings.attempt_lease_enabled,
@@ -234,6 +238,7 @@ def build_app(settings: Optional[Settings] = None) -> FastAPI:
         state["orch"] = orch
         state["session_factory"] = sf
         state["queries"] = OrchestrationQueries(sf)
+        state["project_iam"] = ProjectIam(sf)
         state["workflows"] = WorkflowService(sf)
         state["lease_service"] = (
             AttemptLeaseService(sf, ttl_seconds=settings.attempt_lease_ttl_seconds)
@@ -279,7 +284,24 @@ def build_app(settings: Optional[Settings] = None) -> FastAPI:
                 return JSONResponse(status_code=403, content={"detail": "Scoped worker mutation denied"})
         return await call_next(request)
 
-    # Add authentication middleware
+    @app.middleware("http")
+    async def project_iam_boundary(request: Request, call_next):
+        if settings.project_iam_enabled:
+            auth = getattr(request.state, "auth", None)
+            iam = state.get("project_iam")
+            if auth is None or iam is None:
+                return JSONResponse(status_code=503, content={"detail": "Project authority unavailable"})
+            path = request.url.path
+            prefix = settings.api_prefix.rstrip("/")
+            if prefix and path.startswith(prefix + "/"):
+                path = path[len(prefix):]
+            try:
+                request.state.project_access = await iam.authorize_http(request, auth, path)
+            except HTTPException as exc:
+                return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail}, headers=exc.headers)
+        return await call_next(request)
+
+    # Authenticate before scope checks.
     app.add_middleware(AuthMiddleware)
     # Add HSTS + HTTP->HTTPS redirect middleware when TLS is enabled (SEC-002)
     add_security_middleware(app, tls_enabled=settings.tls_enabled)
@@ -308,7 +330,20 @@ def build_app(settings: Optional[Settings] = None) -> FastAPI:
 
     router = APIRouter()
 
+    def scoped_projects(request: Request) -> frozenset[str] | None:
+        if not settings.project_iam_enabled:
+            return None
+        access = getattr(request.state, "project_access", None)
+        if access is None:
+            raise HTTPException(403, "Project access denied")
+        return access.project_filter
+
     async def can_read_run(auth: AuthContext, run_id: str) -> bool:
+        if settings.project_iam_enabled:
+            iam = state.get("project_iam")
+            if iam is None:
+                return False
+            return await iam.can_read_run(auth, run_id)
         if Role.READ not in auth.roles:
             return False
         try:
@@ -322,7 +357,10 @@ def build_app(settings: Optional[Settings] = None) -> FastAPI:
         if settings.stream_tickets_enabled else None
     )
     if ticket_store is not None:
-        issuer = StreamTicketIssuer(ticket_store, can_read_run=can_read_run)
+        issuer = StreamTicketIssuer(
+            ticket_store, can_read_run=can_read_run,
+            subject_for_auth=ticket_subject if settings.project_iam_enabled else lambda auth: auth.subject,
+        )
         router.include_router(create_stream_ticket_router(issuer))
 
     @router.get("/health", response_model=ApiStatus, tags=["meta"])
@@ -341,8 +379,8 @@ def build_app(settings: Optional[Settings] = None) -> FastAPI:
         return await eng().create_project(body.name, body.description, body.settings)
 
     @router.get("/projects", response_model=List[ProjectResponse], tags=["projects"])
-    async def list_projects(_auth: AuthContext = Depends(require_read)):
-        return await quer().list_projects()
+    async def list_projects(request: Request, _auth: AuthContext = Depends(require_read)):
+        return await quer().list_projects(project_ids=scoped_projects(request))
 
     @router.post(
         "/workspaces",
@@ -360,9 +398,9 @@ def build_app(settings: Optional[Settings] = None) -> FastAPI:
         "/workspaces", response_model=List[WorkspaceResponse], tags=["workspaces"]
     )
     async def list_workspaces(
-        project_id: Optional[str] = Query(default=None), _auth: AuthContext = Depends(require_read)
+        request: Request, project_id: Optional[str] = Query(default=None), _auth: AuthContext = Depends(require_read)
     ):
-        return await quer().list_workspaces(project_id)
+        return await quer().list_workspaces(project_id, project_ids=scoped_projects(request))
 
     # ---------- contracts ----------
     @router.post(
@@ -372,14 +410,19 @@ def build_app(settings: Optional[Settings] = None) -> FastAPI:
         tags=["contracts"],
         responses=ERROR_RESPONSES,
     )
-    async def create_contract(body: ContractCreate, _auth: AuthContext = Depends(require_write)):
+    async def create_contract(body: ContractCreate, request: Request, _auth: AuthContext = Depends(require_write)):
+        if settings.project_iam_enabled:
+            access = getattr(request.state, "project_access", None)
+            if access is None:
+                raise HTTPException(403, "Project access denied")
+            ProjectIam.require_project(access, body.project_id, write=True)
         return await eng().create_contract(
             body.name, body.schema_, body.project_id, body.description
         )
 
     @router.get("/contracts", response_model=List[ContractResponse], tags=["contracts"])
-    async def list_contracts(_auth: AuthContext = Depends(require_read)):
-        return await quer().list_contracts()
+    async def list_contracts(request: Request, _auth: AuthContext = Depends(require_read)):
+        return await quer().list_contracts(project_ids=scoped_projects(request))
 
     # ---------- agents ----------
     @router.post(
@@ -404,9 +447,9 @@ def build_app(settings: Optional[Settings] = None) -> FastAPI:
         responses=ERROR_RESPONSES,
     )
     async def list_workflow_definitions(
-        after: Optional[str] = _CURSOR_AFTER, limit: int = _CURSOR_LIMIT, _auth: AuthContext = Depends(require_read)
+        request: Request, after: Optional[str] = _CURSOR_AFTER, limit: int = _CURSOR_LIMIT, _auth: AuthContext = Depends(require_read)
     ):
-        items, next_cursor = await workflows().list_definitions(after=after, limit=limit)
+        items, next_cursor = await workflows().list_definitions(after=after, limit=limit, project_ids=scoped_projects(request))
         return CursorPage(items=items, next_cursor=next_cursor)
 
     @router.get(
@@ -591,6 +634,7 @@ def build_app(settings: Optional[Settings] = None) -> FastAPI:
         responses=ERROR_RESPONSES,
     )
     async def list_runs(
+        request: Request,
         project_id: Optional[str] = Query(default=None),
         status: Optional[str] = Query(default=None),
         after: Optional[str] = _CURSOR_AFTER,
@@ -598,7 +642,7 @@ def build_app(settings: Optional[Settings] = None) -> FastAPI:
         _auth: AuthContext = Depends(require_read),
     ):
         items, next_cursor = await quer().list_runs_page(
-            after=after, limit=limit, project_id=project_id, status=status
+            after=after, limit=limit, project_id=project_id, status=status, project_ids=scoped_projects(request)
         )
         return CursorPage(items=items, next_cursor=next_cursor)
 
@@ -666,7 +710,7 @@ def build_app(settings: Optional[Settings] = None) -> FastAPI:
             try:
                 ticket_principal = await redeem_stream_ticket_principal(
                     ticket_store, ticket, run_id=run_id,
-                    transport="sse", can_read_run=can_read_run,
+                    transport="sse", can_read_run=can_read_run, resolve_subject=ticket_resolver,
                 )
             except Exception:
                 # A lost/permission-downgraded shared store must fail closed
@@ -683,7 +727,7 @@ def build_app(settings: Optional[Settings] = None) -> FastAPI:
 
         async def active_authorized() -> bool:
             return await active_stream_authorized(
-                ticket_principal, run_id, can_read_run
+                ticket_principal, run_id, can_read_run, ticket_resolver
             )
 
         async def event_source():
@@ -748,7 +792,7 @@ def build_app(settings: Optional[Settings] = None) -> FastAPI:
             try:
                 ticket_principal = await redeem_stream_ticket_principal(
                     ticket_store, ticket, run_id=run_id,
-                    transport="websocket", can_read_run=can_read_run,
+                    transport="websocket", can_read_run=can_read_run, resolve_subject=ticket_resolver,
                 )
             except Exception:
                 # A pre-accept close is an HTTP 403 handshake rejection under
@@ -777,7 +821,7 @@ def build_app(settings: Optional[Settings] = None) -> FastAPI:
 
         async def active_authorized() -> bool:
             return await active_stream_authorized(
-                ticket_principal, run_id, can_read_run
+                ticket_principal, run_id, can_read_run, ticket_resolver
             )
 
         await websocket.accept()

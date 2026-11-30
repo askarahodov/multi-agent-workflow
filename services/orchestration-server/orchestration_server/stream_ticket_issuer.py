@@ -29,9 +29,11 @@ class StreamTicketIssuer:
         store: StreamTicketStore,
         *,
         can_read_run: Callable[[AuthContext, str], Awaitable[bool]],
+        subject_for_auth: Callable[[AuthContext], str] = lambda auth: auth.subject,
     ) -> None:
         self._store = store
         self._can_read_run = can_read_run
+        self._subject_for_auth = subject_for_auth
 
     async def issue(
         self, *, auth: AuthContext, run_id: str, transport: Transport
@@ -44,7 +46,7 @@ class StreamTicketIssuer:
             # Prevent leaking whether a run exists to an unauthorized principal.
             raise PermissionError("run is not accessible")
         return await asyncio.to_thread(
-            self._store.issue, principal=auth.subject, run_id=run_id, transport=transport
+            self._store.issue, principal=self._subject_for_auth(auth), run_id=run_id, transport=transport
         )
 
     async def redeem(

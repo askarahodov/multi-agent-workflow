@@ -33,6 +33,11 @@ class Settings:
         default_factory=lambda: os.environ.get("ORCH_STREAM_TICKET_DATABASE", "./stream-tickets.db")
     )
 
+    # Explicit migration gate; requires authenticated ticket-only streams.
+    project_iam_enabled: bool = field(
+        default_factory=lambda: os.environ.get("ORCH_PROJECT_IAM_ENABLED", "0") == "1"
+    )
+
     api_prefix: str = field(
         default_factory=lambda: os.environ.get("ORCH_API_PREFIX", "/api/v1")
     )

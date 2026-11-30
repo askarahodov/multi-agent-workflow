@@ -124,6 +124,7 @@ export default defineConfig({
         '/security/': [{ text: 'Границы безопасности', items: [{ text: 'Native tool dispatch', link: '/security/native-tool-dispatch' }, { text: 'Файловая изоляция', link: '/security/scoped-filesystem' }, { text: 'Доверенные команды', link: '/security/trusted-command-boundary' }, { text: 'Stream tickets', link: '/security/stream-ticket-rollout-issue-209' }] }],
         '/adr/': [{ text: 'Архитектурные решения', items: [{ text: 'Реестр ADR', link: '/developer/architecture-decisions/adr-index' }, { text: 'ADR-111: единый оркестратор', link: '/adr/ADR-111-native-sdlc-dependencies' }] }],
         '/architecture/': [
+          { text: 'Корпоративный доступ', items: [{ text: 'IAM и изоляция проектов', link: '/architecture/project-iam' }] },
           { text: 'Продуктовые требования', items: [{ text: 'Требования и контракты', link: '/governance/requirements-and-contracts' }, { text: 'PRD', link: '/product/PRD' }, { text: 'Трассируемость', link: '/product/traceability' }, { text: 'Реестр контрактов', link: '/architecture/contract-registry' }] },
           {
             text: 'Архитектурные решения',

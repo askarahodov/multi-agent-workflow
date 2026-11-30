@@ -155,9 +155,11 @@ class OrchestrationQueries:
                 raise NotFoundError(f"Task {task_id} not found")
             return obj
 
-    async def list_projects(self) -> List[Project]:
+    async def list_projects(self, project_ids: frozenset[str] | None = None) -> List[Project]:
         async with self._sf() as session:
             stmt = select(Project).order_by(Project.created_at.desc())
+            if project_ids is not None:
+                stmt = stmt.where(Project.id.in_(project_ids))
             rows = await session.scalars(stmt)
             return list(rows.all())
 
@@ -185,6 +187,7 @@ class OrchestrationQueries:
         limit: int = 50,
         project_id: Optional[str] = None,
         status: Optional[str] = None,
+        project_ids: frozenset[str] | None = None,
     ) -> tuple[list[WorkflowRun], Optional[str]]:
         """Cursor-paged variant of :meth:`list_runs` (ADR-101 CursorPage)."""
         async with self._sf() as session:
@@ -193,6 +196,8 @@ class OrchestrationQueries:
                 stmt = stmt.where(WorkflowRun.project_id == project_id)
             if status is not None:
                 stmt = stmt.where(WorkflowRun.status == status)
+            if project_ids is not None:
+                stmt = stmt.where(WorkflowRun.project_id.in_(project_ids))
             stmt = apply_keyset_predicate(
                 stmt, WorkflowRun.created_at, WorkflowRun.id, after
             )
@@ -208,18 +213,23 @@ class OrchestrationQueries:
                 session.expunge(r)
             return page, next_cursor
 
-    async def list_workspaces(self, project_id: Optional[str] = None) -> List[Workspace]:
+    async def list_workspaces(self, project_id: Optional[str] = None,
+                              project_ids: frozenset[str] | None = None) -> List[Workspace]:
         async with self._sf() as session:
             stmt = select(Workspace)
             if project_id is not None:
                 stmt = stmt.where(Workspace.project_id == project_id)
+            if project_ids is not None:
+                stmt = stmt.where(Workspace.project_id.in_(project_ids))
             stmt = stmt.order_by(Workspace.created_at.desc())
             rows = await session.scalars(stmt)
             return list(rows.all())
 
-    async def list_contracts(self) -> List[Contract]:
+    async def list_contracts(self, project_ids: frozenset[str] | None = None) -> List[Contract]:
         async with self._sf() as session:
             stmt = select(Contract).order_by(Contract.created_at.desc())
+            if project_ids is not None:
+                stmt = stmt.where(Contract.project_id.in_(project_ids))
             rows = await session.scalars(stmt)
             return list(rows.all())
 

@@ -168,11 +168,13 @@ def test_multiline_inline_code_keeps_literal_html_and_hidden_fields(ticks):
     mark = chr(96) * ticks
     literal = "Example: " + mark + "<!--\nliteral" + mark + "\n\n"
     assert gov.metadata(pr(literal + BODY)) == "METADATA_PRESENT_NOT_VERIFIED"
-    hidden = "Example: " + mark + "\n" + BODY + mark + "\n"
+    # A standalone run of >=3 ticks starts a fenced block in Markdown.
+    # Close inline code after literal text on the same closing line instead.
+    hidden = "Example: " + mark + "\n" + BODY + "literal end" + mark + "\n"
     with pytest.raises(ValueError, match="missing PR metadata"):
         gov.metadata(pr(hidden))
     assert gov.metadata(pr(hidden + "\n" + BODY)) == "METADATA_PRESENT_NOT_VERIFIED"
-    mixed = "Example: " + mark + "\nRefs: #999\n" + mark + "\n"
+    mixed = "Example: " + mark + "\nRefs: #999\nliteral end" + mark + "\n"
     assert gov.metadata(pr(mixed + BODY)) == "METADATA_PRESENT_NOT_VERIFIED"
     with pytest.raises(ValueError, match="missing PR metadata: Refs"):
         gov.metadata(pr(mixed + BODY.replace("Refs: #345\n", "")))
@@ -203,3 +205,14 @@ def test_adjacent_multiline_comments_and_literal_blocks():
 def test_long_unmatched_backtick_input_has_bounded_index():
     text = ("example " + chr(96) + " text\n\n") * 2000 + BODY
     assert gov.metadata(pr(text)) == "METADATA_PRESENT_NOT_VERIFIED"
+
+
+@pytest.mark.parametrize("count", [3, 4, 5])
+def test_standalone_long_backtick_run_is_block_not_inline_closer(count):
+    mark = chr(96) * count
+    # A fenced block interrupts the preceding paragraph; it must not be
+    # misclassified as a multiline inline-code closer.
+    with pytest.raises(ValueError, match="unclosed PR comment or code fence"):
+        gov.metadata(pr("Unmatched inline " + mark + "\n" + mark + "\n" + BODY))
+    text = "Unmatched inline " + mark + "\n" + mark + "\nRefs: #999\n" + mark + "\n\n"
+    assert gov.metadata(pr(text + BODY)) == "METADATA_PRESENT_NOT_VERIFIED"

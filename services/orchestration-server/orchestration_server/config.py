@@ -38,6 +38,11 @@ class Settings:
         default_factory=lambda: os.environ.get("ORCH_PROJECT_IAM_ENABLED", "0") == "1"
     )
 
+    # Explicit control-plane-only pilot. No tool/storage/secret access grant.
+    iam_worker_control_enabled: bool = field(
+        default_factory=lambda: os.environ.get("ORCH_IAM_WORKER_CONTROL_ENABLED", "0") == "1"
+    )
+
     # Optional pinned offline OIDC access-token validation; all three or none.
     oidc_issuer: Optional[str] = field(default_factory=lambda: os.environ.get("ORCH_OIDC_ISSUER"))
     oidc_audience: Optional[str] = field(default_factory=lambda: os.environ.get("ORCH_OIDC_AUDIENCE"))

@@ -218,6 +218,14 @@ def build_app(settings: Optional[Settings] = None) -> FastAPI:
         write_keys=auth_policy.WRITE_API_KEYS, admin_keys=auth_policy.ADMIN_API_KEYS,
         reserved_keys=(settings.qa_attestation_key, settings.release_approval_key),
     )
+    worker_iam_policy = None
+    if settings.iam_worker_control_enabled:
+        if (not settings.project_iam_enabled or not settings.attempt_lease_enabled
+                or not native_claim_policy.assignments
+                or any(len({s.project_id for s in row.scopes}) != 1
+                       for row in native_claim_policy.assignments)):
+            raise ValueError("IAM worker control requires IAM, leases and single-project assignments")
+        worker_iam_policy = native_claim_policy
     evidence_verifier = (
         ReconciliationEvidenceVerifier(settings.reconciliation_evidence_root)
         if settings.reconciliation_evidence_root else None
@@ -246,6 +254,7 @@ def build_app(settings: Optional[Settings] = None) -> FastAPI:
             git_commit_verifier=git_verifier,
             require_release_approval=settings.release_approval_key is not None,
             native_claim_policy=native_claim_policy,
+            worker_iam_policy=worker_iam_policy,
         )
         if settings.recover_on_startup:
             await orch.recover()
@@ -253,10 +262,11 @@ def build_app(settings: Optional[Settings] = None) -> FastAPI:
         state["orch"] = orch
         state["session_factory"] = sf
         state["queries"] = OrchestrationQueries(sf)
-        state["project_iam"] = ProjectIam(sf)
+        state["project_iam"] = ProjectIam(sf, worker_policy=worker_iam_policy)
         state["workflows"] = WorkflowService(sf)
         state["lease_service"] = (
-            AttemptLeaseService(sf, ttl_seconds=settings.attempt_lease_ttl_seconds)
+            AttemptLeaseService(sf, ttl_seconds=settings.attempt_lease_ttl_seconds,
+                                worker_iam_policy=worker_iam_policy)
             if settings.attempt_lease_enabled else None
         )
         try:
@@ -1003,7 +1013,7 @@ def build_app(settings: Optional[Settings] = None) -> FastAPI:
         if service is not None:
             # Issued after a committed claim. On failure the orphaned claim
             # is quarantined by normal recovery; never return a fake grant.
-            grant = await service.issue(attempt.id, body.agent_id)
+            grant = await service.issue(attempt.id, body.agent_id, principal_sha256=principal(_auth))
             dto.lease_token = grant.token
             dto.lease_generation = grant.generation
             dto.lease_expires_at = grant.expires_at
@@ -1030,6 +1040,7 @@ def build_app(settings: Optional[Settings] = None) -> FastAPI:
             raise ConflictError("Attempt lease invalid or expired") from None
         grant = await service.renew(
             attempt_id, body.agent_id, body.lease_token, task_id=task_id,
+            principal_sha256=principal(_auth),
         )
         response.headers["Cache-Control"] = "no-store"
         return AttemptLeaseResponse(
@@ -1075,6 +1086,7 @@ def build_app(settings: Optional[Settings] = None) -> FastAPI:
         return await eng().submit(
             task_id, attempt_id, agent_id, body.output, lease_token=lease_token,
             git_artifact=body.git_artifact.model_dump() if body.git_artifact else None,
+            principal_sha256=principal(_auth),
         )
 
     @router.post(
@@ -1096,6 +1108,7 @@ def build_app(settings: Optional[Settings] = None) -> FastAPI:
         await eng().authorize_attempt_actor(task_id, attempt_id, agent_id, principal(_auth))
         return await eng().fail_attempt(
             task_id, attempt_id, agent_id, body.error, lease_token=lease_token,
+            principal_sha256=principal(_auth),
         )
 
     @router.post(

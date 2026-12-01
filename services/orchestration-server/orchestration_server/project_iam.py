@@ -73,6 +73,7 @@ class Access:
     platform: bool
     read_projects: frozenset[str]
     write_projects: frozenset[str]
+    identity_kind: str = "human"
 
     @property
     def project_filter(self) -> frozenset[str] | None:
@@ -85,8 +86,9 @@ def denied() -> HTTPException:
 
 
 class ProjectIam:
-    def __init__(self, session_factory):
+    def __init__(self, session_factory, worker_policy=None):
         self._sf = session_factory
+        self._worker_policy = worker_policy
 
     async def access(self, auth: AuthContext) -> Access:
         if not auth_policy.AUTH_ENABLED or Role.READ not in auth.roles:
@@ -146,7 +148,7 @@ class ProjectIam:
                             write.add(project)
                 if not read:
                     raise denied()
-                return Access(identity.id, False, frozenset(read), frozenset(write))
+                return Access(identity.id, False, frozenset(read), frozenset(write), identity.kind)
         except SQLAlchemyError:
             LOG.error("project_iam authority_unavailable")
             raise HTTPException(503, "Project authority unavailable", headers={"Cache-Control": "no-store"}) from None
@@ -266,6 +268,15 @@ class ProjectIam:
                     return access
         if request.method == "POST" and stream and stream[2] == "stream-tickets":
             self.require_project(access, await self.object_project("run", stream[1]))
+            return access
+        # Only a configured agent identity may enter the opt-in worker
+        # control plane. The mutation transaction rechecks ownership, exact
+        # assignment and membership under the operator snapshot lock.
+        worker = re.fullmatch(r"/tasks/([^/]+)/(?:claim|attempts/[^/]+/(?:lease/renew|submit|fail))", path)
+        if (request.method == "POST" and worker and self._worker_policy is not None
+                and access.identity_kind == "agent" and Role.WRITE in auth.roles
+                and auth.api_key and self._worker_policy.has_key(digest(auth.api_key))):
+            self.require_project(access, await self.object_project("task", worker[1]))
             return access
         # Safe design-time mutation only; handler checks validated body.
         # Unknown routes, worker claims, global agent/maintenance, launch

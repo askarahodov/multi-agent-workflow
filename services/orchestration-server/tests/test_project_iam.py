@@ -342,3 +342,88 @@ def test_catalog_http_scoped_lists_and_details(monkeypatch, tmp_path):
         asyncio.run(apply(cfg.database_url, revoked))
         assert client.get("/iam/repositories", headers=headers("alice")).status_code == 403
         assert client.get("/iam/environments/env-0", headers=headers("alice")).status_code == 403
+
+
+def test_native_worker_control_plane_membership_and_leases(monkeypatch, tmp_path):
+    import json
+    from orchestration_server.models import Task, WorkflowRun
+    from test_native_profile_binding import REFS, PIN
+
+    enable(monkeypatch)
+    cfg, doc, projects, runs, tasks, _, _, workspaces = seed(tmp_path)
+    with TestClient(build_app(cfg)) as client:
+        agent = client.post("/agents/register", headers=headers("root"), json={"name": "iam-worker"})
+        assert agent.status_code == 201, agent.text
+        agent_id = agent.json()["id"]
+    async def pin():
+        engine = build_engine(cfg.database_url)
+        try:
+            async with build_session_factory(engine)() as session:
+                for i in (0, 1):
+                    task = await session.get(Task, tasks[i])
+                    task.node_id = "agent-1"
+                    task.input_data = {"workflow_node_id": "agent-1",
+                                       "workflow_agent_reference": {**REFS, "profile_revision": PIN}}
+                    run = await session.get(WorkflowRun, runs[i])
+                    run.input_data = {"_workflow_version_id": "77777777-7777-4777-8777-777777777777"}
+                await session.commit()
+        finally:
+            await engine.dispose()
+    asyncio.run(pin())
+    doc["identities"].append({"id": "worker", "key_sha256": digest(KEYS["unbound"]),
+                              "kind": "agent", "active": True})
+    doc["memberships"].append({"identity_id": "worker", "scope_kind": "project",
+                               "scope_id": projects[0], "role": "agent"})
+    asyncio.run(apply(cfg.database_url, doc))
+    policy = {"schema_version": 1, "workers": [{
+        "agent_id": agent_id, "key_sha256": digest(KEYS["unbound"]),
+        "profile": {**REFS, "profile_revision": PIN},
+        "scopes": [{"project_id": projects[0], "workspace_id": workspaces[0],
+                    "workflow_version_id": "77777777-7777-4777-8777-777777777777", "node_id": "agent-1"}],
+    }]}
+    path = tmp_path / "iam-assignment.json"
+    path.write_text(json.dumps(policy))
+    path.chmod(0o600)
+    strict = replace(settings(tmp_path, strict=True), attempt_lease_enabled=True,
+                     native_claim_policy_file=str(path))
+    with pytest.raises(ValueError, match="requires IAM"):
+        build_app(replace(strict, project_iam_enabled=False, iam_worker_control_enabled=True))
+    with TestClient(build_app(strict)) as client:
+        assert client.post(f"/tasks/{tasks[0]}/claim", headers=headers("unbound"),
+                           json={"agent_id": agent_id}).status_code == 403
+    strict = replace(strict, iam_worker_control_enabled=True)
+    with TestClient(build_app(strict)) as client:
+        for prefix in ("", "/api/v1"):
+            for i, user in ((1, "unbound"), (0, "alice"), (0, "service"), (0, "root")):
+                response = client.post(prefix + f"/tasks/{tasks[i]}/claim",
+                                       headers=headers(user), json={"agent_id": agent_id})
+                assert response.status_code == 403, response.text
+        claim = client.post(f"/api/v1/tasks/{tasks[0]}/claim", headers=headers("unbound"),
+                            json={"agent_id": agent_id})
+        assert claim.status_code == 201, claim.text
+        grant = claim.json()
+        assert claim.headers["cache-control"] == "no-store"
+        assert len(grant["lease_token"]) >= 40
+        path = f"/tasks/{tasks[0]}/attempts/{grant['id']}"
+        renewal = {"agent_id": agent_id, "lease_token": grant["lease_token"]}
+        assert client.post(path + "/lease/renew", headers=headers("unbound"), json=renewal).status_code == 200
+        assert client.post(path + "/lease/renew", headers=headers("unbound"),
+                           json={**renewal, "lease_token": "x" * 43}).status_code == 409
+        # No cross-project use, delegated lease use, or legacy block path.
+        assert client.post(f"/tasks/{tasks[1]}/attempts/{grant['id']}/lease/renew",
+                           headers=headers("unbound"), json=renewal).status_code == 403
+        assert client.post(path + "/lease/renew", headers=headers("root"), json=renewal).status_code == 403
+        assert client.post(f"/tasks/{tasks[0]}/block", headers=headers("unbound"),
+                           params={"agent_id": agent_id}, json={"reason": "deny"}).status_code == 403
+        revoked = copy.deepcopy(doc)
+        revoked["memberships"] = [g for g in revoked["memberships"] if g["identity_id"] != "worker"]
+        revoked["identities"] = [i for i in revoked["identities"] if i["id"] != "worker"]
+        asyncio.run(apply(cfg.database_url, revoked))
+        assert client.post(path + "/lease/renew", headers=headers("unbound"), json=renewal).status_code == 403
+        for action, body in (("submit", {"output": {}}), ("fail", {"error": "deny"})):
+            result = client.post(path + "/" + action,
+                                 headers={**headers("unbound"), "X-Attempt-Lease": grant["lease_token"]},
+                                 params={"agent_id": agent_id}, json=body)
+            assert result.status_code == 403
+        # Revocation must not consume a lease or mark the task complete.
+        assert client.get(f"/tasks/{tasks[0]}", headers=headers("root")).json()["status"] == "in_progress"

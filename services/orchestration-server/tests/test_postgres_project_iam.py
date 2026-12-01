@@ -66,6 +66,7 @@ def postgres_url(monkeypatch):
     "test_database_outage_denies_not_fallback",
     "test_catalog_ownership_and_revocation",
     "test_catalog_http_scoped_lists_and_details",
+    "test_native_worker_control_plane_membership_and_leases",
 ])
 def test_postgres_iam_api(postgres_url, monkeypatch, tmp_path, scenario):
     getattr(iam_tests, scenario)(monkeypatch, tmp_path)

@@ -43,10 +43,13 @@ class WorkflowService:
         return (row.created_at, row.id)
 
     async def list_definitions(
-        self, after: Optional[str] = None, limit: int = 50
+        self, after: Optional[str] = None, limit: int = 50,
+        project_ids: frozenset[str] | None = None,
     ) -> tuple[list[WorkflowDefinition], Optional[str]]:
         async with self._sf() as session:
             stmt = select(WorkflowDefinition)
+            if project_ids is not None:
+                stmt = stmt.where(WorkflowDefinition.project_id.in_(project_ids))
             stmt = apply_keyset_predicate(
                 stmt, WorkflowDefinition.created_at, WorkflowDefinition.id, after
             )

@@ -26,6 +26,7 @@ from shared.qa_attestation import QaAttestationRejected, verify_qa_attestation
 
 from .attempt_leases import acquire_lease_write_fence, active_attempt_sql
 from .native_claim_policy import NativeClaimPolicy, is_pinned_task
+from .iam_worker_control import require_worker_transaction
 from .errors import (
     BusinessRuleError,
     ConflictError,
@@ -87,6 +88,7 @@ class OrchestrationEngine:
         git_commit_verifier=None,
         require_release_approval: bool = False,
         native_claim_policy: NativeClaimPolicy | None = None,
+        worker_iam_policy: NativeClaimPolicy | None = None,
     ) -> None:
         if qa_attestation_key is not None and (
             not require_lease or type(qa_attestation_key) is not str
@@ -99,6 +101,7 @@ class OrchestrationEngine:
         if require_release_approval and not require_lease:
             raise ValueError("Release approval requires leased native engine")
         self._native_claim_policy = native_claim_policy or NativeClaimPolicy()
+        self._worker_iam_policy = worker_iam_policy
         self._require_release_approval = require_release_approval
         self._require_git_artifact = require_git_artifact
         self._git_commit_verifier = git_commit_verifier
@@ -495,6 +498,9 @@ class OrchestrationEngine:
         conflict. The same pattern guards agent exclusivity.
         """
         async with self._sf() as session:
+            if self._worker_iam_policy is not None:
+                await require_worker_transaction(session, self._worker_iam_policy,
+                                                 principal_sha256, agent_id, task_id=task_id)
             agent = await session.get(Agent, agent_id)
             if agent is None:
                 raise NotFoundError(f"Agent {agent_id} not found")
@@ -598,6 +604,10 @@ class OrchestrationEngine:
                                       principal_sha256: str | None) -> None:
         """Enforce the same assignment on renew/submit/fail, before lease I/O."""
         async with self._sf() as session:
+            if self._worker_iam_policy is not None:
+                await require_worker_transaction(session, self._worker_iam_policy,
+                                                 principal_sha256, agent_id,
+                                                 task_id=task_id, attempt_id=attempt_id)
             # Resolve the attempt before the caller's task ID. A mismatched
             # task is a conflict, even when that supplied task does not exist.
             # Never authorize a mutation against metadata from a different task.
@@ -781,6 +791,7 @@ class OrchestrationEngine:
         self, task_id: str, attempt_id: str, agent_id: str, output: dict,
         *, lease_token: str | None = None,
         git_artifact: dict | None = None,
+        principal_sha256: str | None = None,
     ) -> TaskAttempt:
         """Submit an attempt result. Only the engine may complete a task.
 
@@ -790,6 +801,10 @@ class OrchestrationEngine:
         """
         run_id: Optional[str] = None
         async with self._sf() as session:
+            if self._worker_iam_policy is not None:
+                await require_worker_transaction(session, self._worker_iam_policy,
+                                                 principal_sha256, agent_id,
+                                                 task_id=task_id, attempt_id=attempt_id)
             attempt = await session.get(TaskAttempt, attempt_id)
             if attempt is None:
                 raise NotFoundError(f"Attempt {attempt_id} not found")
@@ -947,9 +962,14 @@ class OrchestrationEngine:
     async def fail_attempt(
         self, task_id: str, attempt_id: str, agent_id: str, error: str,
         *, lease_token: str | None = None,
+        principal_sha256: str | None = None,
     ) -> TaskAttempt:
         run_id: Optional[str] = None
         async with self._sf() as session:
+            if self._worker_iam_policy is not None:
+                await require_worker_transaction(session, self._worker_iam_policy,
+                                                 principal_sha256, agent_id,
+                                                 task_id=task_id, attempt_id=attempt_id)
             attempt = await session.get(TaskAttempt, attempt_id)
             if attempt is None:
                 raise NotFoundError(f"Attempt {attempt_id} not found")

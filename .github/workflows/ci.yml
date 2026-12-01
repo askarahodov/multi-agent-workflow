@@ -54,7 +54,7 @@ jobs:
           pip install -e ./packages/shared
           pip install "fastapi>=0.115" "uvicorn[standard]>=0.30" "sqlalchemy[asyncio]>=2.0"
           pip install "pydantic>=2.7" "aiosqlite>=0.20" "httpx>=0.27" "jsonschema>=4.20"
-          pip install "cryptography>=42" "pydantic-settings>=2.3" "pyyaml>=6.0" "prometheus-client>=0.20"
+          pip install "cryptography>=42" "PyJWT[crypto]>=2.10.1,<3" "pydantic-settings>=2.3" "pyyaml>=6.0" "prometheus-client>=0.20"
           pip install "pytest>=8" "pytest-asyncio>=0.23" "openapi_spec_validator"
 
       - name: Run pytest
@@ -104,11 +104,44 @@ jobs:
         env:
           MAW_TEST_POSTGRES_URL: postgresql+asyncpg://ci:ci_disposable_only@127.0.0.1:5432/orchestration_ci
         run: python -m pytest tests/test_postgres_schema_upgrade.py -q
+      - name: Check real PostgreSQL IAM and OIDC isolation and migration
+        working-directory: services/orchestration-server
+        env:
+          MAW_TEST_POSTGRES_URL: postgresql+asyncpg://ci:ci_disposable_only@127.0.0.1:5432/orchestration_ci
+        run: |
+          test -n "$MAW_TEST_POSTGRES_URL"
+          python -m pytest tests/test_postgres_project_iam.py -q
       - name: Check real PostgreSQL profile budget and numeric reservations
         working-directory: services/agent-management
         env:
           MAW_TEST_POSTGRES_URL: postgresql+asyncpg://ci:ci_disposable_only@127.0.0.1:5432/orchestration_ci
         run: python -m pytest tests/test_postgres_budget_status.py -q
+
+  iam-sso-browser:
+    name: IAM live Keycloak browser acceptance
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: apps/frontend/package-lock.json
+      - name: Install live API dependencies
+        run: |
+          python -m pip install -e ./packages/shared
+          python -m pip install -e ./services/orchestration-server
+      - name: Install frontend and Chromium
+        working-directory: apps/frontend
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+      - name: Run disposable live SSO tenant acceptance
+        run: bash scripts/iam_sso_ci.sh
 
   frontend-test:
     name: Frontend (typecheck + vitest)

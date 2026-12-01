@@ -16,6 +16,7 @@ import { formatDate } from '../../mvp/ui';
 import { Button, Card, Field, Input, StatusBadge, Textarea, useToast } from '../../components';
 import { AsyncBoundary, PageHeader } from '../../patterns';
 import { Split } from '../../components/Stack';
+import ProjectIamCatalog from './ProjectIamCatalog';
 
 export default function ProjectDashboard() {
   const api = useMvpStore((s) => s.api);
@@ -233,6 +234,9 @@ export default function ProjectDashboard() {
           </Card>
         </div>
       </Split>
+      {projectId && projects.data?.some((project) => project.id === projectId) ? (
+        <ProjectIamCatalog key={projectId} api={api} projectId={projectId} />
+      ) : null}
     </div>
   );
 }

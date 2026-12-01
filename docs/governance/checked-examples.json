@@ -333,6 +333,19 @@
         "services/quality-gates/tests/fixtures/agent-evals-v1.json",
         "docs/governance/role-passports.json"
       ]
+    },
+    {
+      "document": "docs/architecture/project-iam.md",
+      "files": [
+        "services/orchestration-server/orchestration_server/models.py",
+        "services/orchestration-server/orchestration_server/project_iam.py",
+        "services/orchestration-server/orchestration_server/iam_provision.py",
+        "services/orchestration-server/orchestration_server/api.py",
+        "services/orchestration-server/orchestration_server/stream_ticket_auth.py",
+        "services/orchestration-server/tests/test_project_iam.py",
+        "services/orchestration-server/orchestration_server/oidc.py",
+        "services/orchestration-server/tests/test_project_oidc.py"
+      ]
     }
   ]
 }

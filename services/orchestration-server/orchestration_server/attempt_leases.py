@@ -23,6 +23,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from .errors import ConflictError
 from .models import Agent, AttemptLease, Task, TaskAttempt, WorkflowRun
+from .iam_worker_control import require_worker_transaction
 
 
 def utc(value: datetime) -> datetime:
@@ -90,10 +91,12 @@ class AttemptLeaseService:
         self, session_factory: async_sessionmaker, *,
         ttl_seconds: int = 60,
         clock: Callable[[], datetime] | None = None,
+        worker_iam_policy=None,
     ) -> None:
         if not isinstance(ttl_seconds, int) or not 5 <= ttl_seconds <= 300:
             raise ValueError("Attempt lease TTL must be between 5 and 300 seconds")
         self._sf = session_factory
+        self._worker_iam_policy = worker_iam_policy
         self._ttl = ttl_seconds
         self._clock = clock or (lambda: datetime.now(timezone.utc))
 
@@ -119,11 +122,15 @@ class AttemptLeaseService:
             raise ConflictError("Workflow run is not active")
         return attempt
 
-    async def issue(self, attempt_id: str, agent_id: str) -> LeaseGrant:
+    async def issue(self, attempt_id: str, agent_id: str, *,
+                    principal_sha256: str | None = None) -> LeaseGrant:
         """Mint only once; original secret never materializes in database."""
         secret = secrets.token_urlsafe(32)
         digest = hashlib.sha256(secret.encode("ascii")).hexdigest()
         async with self._sf() as session:
+            if self._worker_iam_policy is not None:
+                await require_worker_transaction(session, self._worker_iam_policy,
+                                                 principal_sha256, agent_id, attempt_id=attempt_id)
             try:
                 # Acquire the writer/row lock BEFORE checking current state
                 # or sampling the TTL. SELECT FOR UPDATE does not lock SQLite.
@@ -181,12 +188,17 @@ class AttemptLeaseService:
     async def renew(
         self, attempt_id: str, agent_id: str, token: str, *,
         task_id: str | None = None,
+        principal_sha256: str | None = None,
     ) -> LeaseGrant:
         """Renew only BEFORE expiry; an expired/revoked token cannot revive."""
         if not isinstance(token, str) or not 20 <= len(token) <= 128:
             raise ConflictError("Attempt lease invalid or expired")
         digest = hashlib.sha256(token.encode("utf-8")).hexdigest()
         async with self._sf() as session:
+            if self._worker_iam_policy is not None:
+                await require_worker_transaction(session, self._worker_iam_policy,
+                                                 principal_sha256, agent_id,
+                                                 task_id=task_id, attempt_id=attempt_id)
             lease = await session.get(AttemptLease, attempt_id, with_for_update=True)
             if lease is None:
                 raise ConflictError("Attempt lease invalid or expired")

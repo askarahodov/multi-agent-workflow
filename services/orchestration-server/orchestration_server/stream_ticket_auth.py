@@ -43,9 +43,10 @@ async def active_stream_authorized(
     principal: str,
     run_id: str,
     can_read_run: Callable[[AuthContext, str], Awaitable[bool]],
+    resolve_subject: Callable[[str], AuthContext | None] = resolve_ticket_subject,
 ) -> bool:
     """Check the current role and run read permission for a bound principal."""
-    context = resolve_ticket_subject(principal)
+    context = resolve_subject(principal)
     return context is not None and await can_read_run(context, run_id)
 
 
@@ -56,13 +57,14 @@ async def redeem_stream_ticket_principal(
     run_id: str,
     transport: Transport,
     can_read_run: Callable[[AuthContext, str], Awaitable[bool]],
+    resolve_subject: Callable[[str], AuthContext | None] = resolve_ticket_subject,
 ) -> str | None:
     """Return bound principal only after successful atomic one-time redemption."""
     principal = await asyncio.to_thread(
         store.principal_for_ticket, ticket, run_id=run_id, transport=transport
     )
     if principal is None or not await active_stream_authorized(
-        principal, run_id, can_read_run
+        principal, run_id, can_read_run, resolve_subject
     ):
         return None
     consumed = await asyncio.to_thread(

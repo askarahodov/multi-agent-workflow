@@ -81,6 +81,8 @@ from .schemas import (
     ProblemDetail,
     ProjectCreate,
     ProjectResponse,
+    IamRepositoryResponse,
+    IamEnvironmentResponse,
     ReconciliationRequest,
     ReconciliationResponse,
     RecoveryLedgerReport,
@@ -102,7 +104,9 @@ from .published_graph import compile_published_graph
 from .published_preflight import inspect_published_run
 from . import events as event_stream
 from .stream_tickets import StreamTicketStore
-from .stream_ticket_auth import active_stream_authorized, redeem_stream_ticket_principal
+from .stream_ticket_auth import active_stream_authorized, redeem_stream_ticket_principal, resolve_ticket_subject
+from .project_iam import ProjectIam, ticket_subject, resolve_ticket_subject as resolve_iam_ticket_subject
+from .oidc import OidcAuthMiddleware, OidcVerifier, OidcContext
 from .stream_ticket_issuer import StreamTicketIssuer
 from .stream_ticket_router import create_stream_ticket_router
 
@@ -193,12 +197,35 @@ def _websocket_stream_options(query) -> tuple[int, int | None, float, float | No
 def build_app(settings: Optional[Settings] = None) -> FastAPI:
     settings = settings or get_settings()
     state: dict = {}
+    if settings.project_iam_enabled and (not auth_policy.AUTH_ENABLED or not settings.stream_tickets_enabled):
+        raise ValueError("Project IAM requires authentication and ticket-only streams")
+    oidc_config = (settings.oidc_issuer, settings.oidc_audience, settings.oidc_jwks_file)
+    oidc = None
+    if any(value is not None for value in oidc_config):
+        if not settings.project_iam_enabled or not all(oidc_config):
+            raise ValueError("OIDC requires project IAM and complete pinned issuer/audience/JWKS")
+        oidc = OidcVerifier(issuer=settings.oidc_issuer, audience=settings.oidc_audience,
+                            jwks_file=settings.oidc_jwks_file)
+
+    def ticket_resolver(principal):
+        if oidc is not None and principal.startswith("oidc-"):
+            return oidc.resolve_ticket(principal)
+        resolve = resolve_iam_ticket_subject if settings.project_iam_enabled else resolve_ticket_subject
+        return resolve(principal)
     native_claim_policy = read_claim_policy(settings.native_claim_policy_file)
     native_claim_policy.validate_credentials(
         auth_enabled=auth_policy.AUTH_ENABLED, leases_enabled=settings.attempt_lease_enabled,
         write_keys=auth_policy.WRITE_API_KEYS, admin_keys=auth_policy.ADMIN_API_KEYS,
         reserved_keys=(settings.qa_attestation_key, settings.release_approval_key),
     )
+    worker_iam_policy = None
+    if settings.iam_worker_control_enabled:
+        if (not settings.project_iam_enabled or not settings.attempt_lease_enabled
+                or not native_claim_policy.assignments
+                or any(len({s.project_id for s in row.scopes}) != 1
+                       for row in native_claim_policy.assignments)):
+            raise ValueError("IAM worker control requires IAM, leases and single-project assignments")
+        worker_iam_policy = native_claim_policy
     evidence_verifier = (
         ReconciliationEvidenceVerifier(settings.reconciliation_evidence_root)
         if settings.reconciliation_evidence_root else None
@@ -227,6 +254,7 @@ def build_app(settings: Optional[Settings] = None) -> FastAPI:
             git_commit_verifier=git_verifier,
             require_release_approval=settings.release_approval_key is not None,
             native_claim_policy=native_claim_policy,
+            worker_iam_policy=worker_iam_policy,
         )
         if settings.recover_on_startup:
             await orch.recover()
@@ -234,9 +262,11 @@ def build_app(settings: Optional[Settings] = None) -> FastAPI:
         state["orch"] = orch
         state["session_factory"] = sf
         state["queries"] = OrchestrationQueries(sf)
+        state["project_iam"] = ProjectIam(sf, worker_policy=worker_iam_policy)
         state["workflows"] = WorkflowService(sf)
         state["lease_service"] = (
-            AttemptLeaseService(sf, ttl_seconds=settings.attempt_lease_ttl_seconds)
+            AttemptLeaseService(sf, ttl_seconds=settings.attempt_lease_ttl_seconds,
+                                worker_iam_policy=worker_iam_policy)
             if settings.attempt_lease_enabled else None
         )
         try:
@@ -259,7 +289,7 @@ def build_app(settings: Optional[Settings] = None) -> FastAPI:
     app.state.stream_tickets_enabled = settings.stream_tickets_enabled
     app.state.stream_ticket_api_prefix = settings.api_prefix.rstrip("/")
     def principal(auth: AuthContext) -> str | None:
-        return credential_digest(auth.api_key) if auth_policy.AUTH_ENABLED else None
+        return credential_digest(auth.api_key) if auth_policy.AUTH_ENABLED and auth.api_key and not isinstance(auth, OidcContext) else None
 
     @app.middleware("http")
     async def scoped_worker_mutations(request: Request, call_next):
@@ -279,8 +309,28 @@ def build_app(settings: Optional[Settings] = None) -> FastAPI:
                 return JSONResponse(status_code=403, content={"detail": "Scoped worker mutation denied"})
         return await call_next(request)
 
-    # Add authentication middleware
-    app.add_middleware(AuthMiddleware)
+    @app.middleware("http")
+    async def project_iam_boundary(request: Request, call_next):
+        if settings.project_iam_enabled:
+            auth = getattr(request.state, "auth", None)
+            iam = state.get("project_iam")
+            if auth is None or iam is None:
+                return JSONResponse(status_code=503, content={"detail": "Project authority unavailable"})
+            path = request.url.path
+            prefix = settings.api_prefix.rstrip("/")
+            if prefix and path.startswith(prefix + "/"):
+                path = path[len(prefix):]
+            try:
+                request.state.project_access = await iam.authorize_http(request, auth, path)
+            except HTTPException as exc:
+                return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail}, headers=exc.headers)
+        return await call_next(request)
+
+    # Authenticate before scope checks.
+    if oidc is None:
+        app.add_middleware(AuthMiddleware)
+    else:
+        app.add_middleware(OidcAuthMiddleware, verifier=oidc)
     # Add HSTS + HTTP->HTTPS redirect middleware when TLS is enabled (SEC-002)
     add_security_middleware(app, tls_enabled=settings.tls_enabled)
 
@@ -308,7 +358,20 @@ def build_app(settings: Optional[Settings] = None) -> FastAPI:
 
     router = APIRouter()
 
+    def scoped_projects(request: Request) -> frozenset[str] | None:
+        if not settings.project_iam_enabled:
+            return None
+        access = getattr(request.state, "project_access", None)
+        if access is None:
+            raise HTTPException(403, "Project access denied")
+        return access.project_filter
+
     async def can_read_run(auth: AuthContext, run_id: str) -> bool:
+        if settings.project_iam_enabled:
+            iam = state.get("project_iam")
+            if iam is None:
+                return False
+            return await iam.can_read_run(auth, run_id)
         if Role.READ not in auth.roles:
             return False
         try:
@@ -322,7 +385,11 @@ def build_app(settings: Optional[Settings] = None) -> FastAPI:
         if settings.stream_tickets_enabled else None
     )
     if ticket_store is not None:
-        issuer = StreamTicketIssuer(ticket_store, can_read_run=can_read_run)
+        issuer = StreamTicketIssuer(
+            ticket_store, can_read_run=can_read_run,
+            subject_for_auth=ticket_subject if settings.project_iam_enabled else lambda auth: auth.subject,
+            rate_subject_for_auth=(lambda auth: auth.subject if isinstance(auth, OidcContext) else ticket_subject(auth)) if oidc is not None else None,
+        )
         router.include_router(create_stream_ticket_router(issuer))
 
     @router.get("/health", response_model=ApiStatus, tags=["meta"])
@@ -341,8 +408,8 @@ def build_app(settings: Optional[Settings] = None) -> FastAPI:
         return await eng().create_project(body.name, body.description, body.settings)
 
     @router.get("/projects", response_model=List[ProjectResponse], tags=["projects"])
-    async def list_projects(_auth: AuthContext = Depends(require_read)):
-        return await quer().list_projects()
+    async def list_projects(request: Request, _auth: AuthContext = Depends(require_read)):
+        return await quer().list_projects(project_ids=scoped_projects(request))
 
     @router.post(
         "/workspaces",
@@ -360,9 +427,48 @@ def build_app(settings: Optional[Settings] = None) -> FastAPI:
         "/workspaces", response_model=List[WorkspaceResponse], tags=["workspaces"]
     )
     async def list_workspaces(
-        project_id: Optional[str] = Query(default=None), _auth: AuthContext = Depends(require_read)
+        request: Request, project_id: Optional[str] = Query(default=None), _auth: AuthContext = Depends(require_read)
     ):
-        return await quer().list_workspaces(project_id)
+        return await quer().list_workspaces(project_id, project_ids=scoped_projects(request))
+
+    # Catalog routes are additive and exist only with enforced project IAM.
+    # No mutation or credential retrieval endpoint is introduced.
+    if settings.project_iam_enabled:
+        catalog_errors = {
+            401: {"description": "Authentication required"},
+            403: {"description": "Project access denied"},
+            503: {"description": "Project authority unavailable"},
+        }
+
+        @router.get("/iam/repositories", response_model=CursorPage[IamRepositoryResponse],
+                    tags=["iam-catalog"], responses=catalog_errors)
+        async def list_iam_repositories(
+            project_id: Optional[str] = Query(default=None, max_length=36),
+            after: Optional[str] = Query(default=None, max_length=36),
+            limit: int = _CURSOR_LIMIT, _auth: AuthContext = Depends(require_read),
+        ):
+            return await state["project_iam"].list_catalog(
+                _auth, "repository", project_id=project_id, after=after, limit=limit)
+
+        @router.get("/iam/repositories/{resource_id}", response_model=IamRepositoryResponse,
+                    tags=["iam-catalog"], responses=catalog_errors)
+        async def get_iam_repository(resource_id: str, _auth: AuthContext = Depends(require_read)):
+            return await state["project_iam"].read_catalog(_auth, "repository", resource_id)
+
+        @router.get("/iam/environments", response_model=CursorPage[IamEnvironmentResponse],
+                    tags=["iam-catalog"], responses=catalog_errors)
+        async def list_iam_environments(
+            project_id: Optional[str] = Query(default=None, max_length=36),
+            after: Optional[str] = Query(default=None, max_length=36),
+            limit: int = _CURSOR_LIMIT, _auth: AuthContext = Depends(require_read),
+        ):
+            return await state["project_iam"].list_catalog(
+                _auth, "environment", project_id=project_id, after=after, limit=limit)
+
+        @router.get("/iam/environments/{resource_id}", response_model=IamEnvironmentResponse,
+                    tags=["iam-catalog"], responses=catalog_errors)
+        async def get_iam_environment(resource_id: str, _auth: AuthContext = Depends(require_read)):
+            return await state["project_iam"].read_catalog(_auth, "environment", resource_id)
 
     # ---------- contracts ----------
     @router.post(
@@ -372,14 +478,19 @@ def build_app(settings: Optional[Settings] = None) -> FastAPI:
         tags=["contracts"],
         responses=ERROR_RESPONSES,
     )
-    async def create_contract(body: ContractCreate, _auth: AuthContext = Depends(require_write)):
+    async def create_contract(body: ContractCreate, request: Request, _auth: AuthContext = Depends(require_write)):
+        if settings.project_iam_enabled:
+            access = getattr(request.state, "project_access", None)
+            if access is None:
+                raise HTTPException(403, "Project access denied")
+            ProjectIam.require_project(access, body.project_id, write=True)
         return await eng().create_contract(
             body.name, body.schema_, body.project_id, body.description
         )
 
     @router.get("/contracts", response_model=List[ContractResponse], tags=["contracts"])
-    async def list_contracts(_auth: AuthContext = Depends(require_read)):
-        return await quer().list_contracts()
+    async def list_contracts(request: Request, _auth: AuthContext = Depends(require_read)):
+        return await quer().list_contracts(project_ids=scoped_projects(request))
 
     # ---------- agents ----------
     @router.post(
@@ -404,9 +515,9 @@ def build_app(settings: Optional[Settings] = None) -> FastAPI:
         responses=ERROR_RESPONSES,
     )
     async def list_workflow_definitions(
-        after: Optional[str] = _CURSOR_AFTER, limit: int = _CURSOR_LIMIT, _auth: AuthContext = Depends(require_read)
+        request: Request, after: Optional[str] = _CURSOR_AFTER, limit: int = _CURSOR_LIMIT, _auth: AuthContext = Depends(require_read)
     ):
-        items, next_cursor = await workflows().list_definitions(after=after, limit=limit)
+        items, next_cursor = await workflows().list_definitions(after=after, limit=limit, project_ids=scoped_projects(request))
         return CursorPage(items=items, next_cursor=next_cursor)
 
     @router.get(
@@ -591,6 +702,7 @@ def build_app(settings: Optional[Settings] = None) -> FastAPI:
         responses=ERROR_RESPONSES,
     )
     async def list_runs(
+        request: Request,
         project_id: Optional[str] = Query(default=None),
         status: Optional[str] = Query(default=None),
         after: Optional[str] = _CURSOR_AFTER,
@@ -598,7 +710,7 @@ def build_app(settings: Optional[Settings] = None) -> FastAPI:
         _auth: AuthContext = Depends(require_read),
     ):
         items, next_cursor = await quer().list_runs_page(
-            after=after, limit=limit, project_id=project_id, status=status
+            after=after, limit=limit, project_id=project_id, status=status, project_ids=scoped_projects(request)
         )
         return CursorPage(items=items, next_cursor=next_cursor)
 
@@ -666,7 +778,7 @@ def build_app(settings: Optional[Settings] = None) -> FastAPI:
             try:
                 ticket_principal = await redeem_stream_ticket_principal(
                     ticket_store, ticket, run_id=run_id,
-                    transport="sse", can_read_run=can_read_run,
+                    transport="sse", can_read_run=can_read_run, resolve_subject=ticket_resolver,
                 )
             except Exception:
                 # A lost/permission-downgraded shared store must fail closed
@@ -683,7 +795,7 @@ def build_app(settings: Optional[Settings] = None) -> FastAPI:
 
         async def active_authorized() -> bool:
             return await active_stream_authorized(
-                ticket_principal, run_id, can_read_run
+                ticket_principal, run_id, can_read_run, ticket_resolver
             )
 
         async def event_source():
@@ -748,7 +860,7 @@ def build_app(settings: Optional[Settings] = None) -> FastAPI:
             try:
                 ticket_principal = await redeem_stream_ticket_principal(
                     ticket_store, ticket, run_id=run_id,
-                    transport="websocket", can_read_run=can_read_run,
+                    transport="websocket", can_read_run=can_read_run, resolve_subject=ticket_resolver,
                 )
             except Exception:
                 # A pre-accept close is an HTTP 403 handshake rejection under
@@ -777,7 +889,7 @@ def build_app(settings: Optional[Settings] = None) -> FastAPI:
 
         async def active_authorized() -> bool:
             return await active_stream_authorized(
-                ticket_principal, run_id, can_read_run
+                ticket_principal, run_id, can_read_run, ticket_resolver
             )
 
         await websocket.accept()
@@ -901,7 +1013,7 @@ def build_app(settings: Optional[Settings] = None) -> FastAPI:
         if service is not None:
             # Issued after a committed claim. On failure the orphaned claim
             # is quarantined by normal recovery; never return a fake grant.
-            grant = await service.issue(attempt.id, body.agent_id)
+            grant = await service.issue(attempt.id, body.agent_id, principal_sha256=principal(_auth))
             dto.lease_token = grant.token
             dto.lease_generation = grant.generation
             dto.lease_expires_at = grant.expires_at
@@ -928,6 +1040,7 @@ def build_app(settings: Optional[Settings] = None) -> FastAPI:
             raise ConflictError("Attempt lease invalid or expired") from None
         grant = await service.renew(
             attempt_id, body.agent_id, body.lease_token, task_id=task_id,
+            principal_sha256=principal(_auth),
         )
         response.headers["Cache-Control"] = "no-store"
         return AttemptLeaseResponse(
@@ -973,6 +1086,7 @@ def build_app(settings: Optional[Settings] = None) -> FastAPI:
         return await eng().submit(
             task_id, attempt_id, agent_id, body.output, lease_token=lease_token,
             git_artifact=body.git_artifact.model_dump() if body.git_artifact else None,
+            principal_sha256=principal(_auth),
         )
 
     @router.post(
@@ -994,6 +1108,7 @@ def build_app(settings: Optional[Settings] = None) -> FastAPI:
         await eng().authorize_attempt_actor(task_id, attempt_id, agent_id, principal(_auth))
         return await eng().fail_attempt(
             task_id, attempt_id, agent_id, body.error, lease_token=lease_token,
+            principal_sha256=principal(_auth),
         )
 
     @router.post(

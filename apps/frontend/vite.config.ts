@@ -22,6 +22,10 @@ export default defineConfig({
       },
       // MVP v1 platform domain (projects, workspaces, runtime agents) is owned
       // by the orchestration server too (ADR-101 §5.3).
+      '/api/v1/iam': {
+        target: process.env.ORCH_UPSTREAM ?? 'http://localhost:8000',
+        changeOrigin: true,
+      },
       '/api/v1/projects': {
         target: process.env.ORCH_UPSTREAM ?? 'http://localhost:8000',
         changeOrigin: true,

@@ -1,9 +1,9 @@
 # Активные вопросы QA
-- snapshot_id: UTC-20261202T060008Z
-- generated_at_utc: 2026-12-02T06:00:09Z
-- status_source: status/current.md @ UTC-20261202T060008Z
+- snapshot_id: UTC-20261202T061509Z
+- generated_at_utc: 2026-12-02T06:15:09Z
+- status_source: status/current.md @ UTC-20261202T061509Z
 - main_sha: 6e47938df1f94e783f266c8210de5c92e8c20058
-- inbox_revision: cb129ad8f1394368e9fd7fa773f57e7c5df8813a
+- inbox_revision: 0ee201ecb77cbe92ba4fe8d1c69121b149fd5d11
 - total_unanswered: 0
 - total_open_cases: 11
 - retention_version: 1

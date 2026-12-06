@@ -1,13 +1,13 @@
 ```yaml
-snapshot_id: UTC-20261203T084504Z
-collected_at_utc: 2026-12-03T08:45:04Z
+snapshot_id: UTC-20261206T121511Z
+collected_at_utc: 2026-12-06T12:15:11Z
 source: local-hermes-kanban+git+gateway+ci
 source_status: VERIFIED
 project: multi-agent-workflow
 repo_main_sha: 6e47938df1f94e783f266c8210de5c92e8c20058
 local_branch: main
 local_head_sha: b62c312
-contact_branch_sha: 20e11fb2069b2018c2e0cc6348323355955467a4
+contact_branch_sha: a866d13a6385c5c8cc5590aa603e153864fcb1ed
 active_provider_profiles: ["hermes-dev:openrouter", "openrouter", "orchestrator:openrouter", "sdlc-architect:openrouter", "sdlc-developer:openrouter", "sdlc-fixer:openrouter", "sdlc-planner:openrouter", "sdlc-release:openrouter", "sdlc-researcher:openrouter", "sdlc-reviewer:openrouter", "sdlc-security:openrouter", "sdlc-tester:openrouter"]
 cost_budget: UNKNOWN
 active_workers: 0 running
@@ -15,9 +15,9 @@ rate_limited_events_since_last: 0
 spawn_failures_since_last: 0
 kanban_boards: ["default", "boards", "harbor-transfer-portal", "me"]
 task_counts: {"triage": 0, "todo": 0, "scheduled": 3, "ready": 0, "running": 0, "blocked": 5, "review": 0, "done": 321, "archived": 11}
-ci_latest: Branch Cleanup Audit conclusion=success branch=main
+ci_latest: Dependabot Updates conclusion=success branch=main
 last_qa_response_processed: NONE
-publish_state: 20e11fb2069b
+publish_state: a866d13a6385
 ```
 
 ## 1. Изменилось с прошлого snapshot

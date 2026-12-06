@@ -45,7 +45,7 @@
   "packageManager": "npm@10.0.0",
   "devDependencies": {
     "@vueuse/core": "^10.0.0",
-    "katex": "^0.16.0",
+    "katex": "^0.18.2",
     "markdown-it-abbr": "^2.0.0",
     "markdown-it-anchor": "^8.6.0",
     "markdown-it-container": "^4.0.0",

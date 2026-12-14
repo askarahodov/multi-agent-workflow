@@ -6,10 +6,10 @@
 ## Общая картина
 | поле | значение |
 |---|---|
-| snapshot_id | UTC-20261214T063133Z |
-| время сбора (UTC) | 2026-12-14T06:31:33Z |
+| snapshot_id | UTC-20261214T064506Z |
+| время сбора (UTC) | 2026-12-14T06:45:06Z |
 | главная ветка (main) | 6e47938df1f94e783f266c8210de5c92e8c20058 |
-| ветка обмена (coord/external-qa) | UNKNOWN |
+| ветка обмена (coord/external-qa) | 3a47d642ac432f0e871146242097f12a9fd52db7 |
 | доски Kanban | default, boards, harbor-transfer-portal, me |
 | активных воркеров | 0 |
 | ESTOP | ВКЛЮЧЁН (ESTOP) |
@@ -48,7 +48,7 @@
 - целью является независимая проверка REVIEW_REQUEST (diff + SHA + тесты).
 
 ## Доказательства / время обновления
-- источник: status/current.md @ UTC-20261214T063133Z
-- ветка обмена: UNKNOWN
-- publish_state: c6a50aa87fd6
+- источник: status/current.md @ UTC-20261214T064506Z
+- ветка обмена: 3a47d642ac432f0e871146242097f12a9fd52db7
+- publish_state: 3a47d642ac43
 - доступность источников: kanban=OK, git=VERIFIED, gateway=VERIFIED, ci=VERIFIED

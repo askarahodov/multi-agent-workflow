@@ -1,13 +1,13 @@
 ```yaml
-snapshot_id: UTC-20261215T063012Z
-collected_at_utc: 2026-12-15T06:30:12Z
+snapshot_id: UTC-20261215T064506Z
+collected_at_utc: 2026-12-15T06:45:06Z
 source: local-hermes-kanban+git+gateway+ci
-source_status: PARTIAL
+source_status: VERIFIED
 project: multi-agent-workflow
 repo_main_sha: 6e47938df1f94e783f266c8210de5c92e8c20058
 local_branch: main
 local_head_sha: b62c312
-contact_branch_sha: d753c7de26ab6de98381a7817d0ff70c61a933a1
+contact_branch_sha: 3eaf0173d4f02fb68e82659a69731c5a7fe81e47
 active_provider_profiles: ["hermes-dev:openrouter", "openrouter", "orchestrator:openrouter", "sdlc-architect:openrouter", "sdlc-developer:openrouter", "sdlc-fixer:openrouter", "sdlc-planner:openrouter", "sdlc-release:openrouter", "sdlc-researcher:openrouter", "sdlc-reviewer:openrouter", "sdlc-security:openrouter", "sdlc-tester:openrouter"]
 cost_budget: UNKNOWN
 active_workers: 0 running
@@ -15,9 +15,9 @@ rate_limited_events_since_last: 0
 spawn_failures_since_last: 0
 kanban_boards: ["default", "boards", "harbor-transfer-portal", "me"]
 task_counts: {"triage": 0, "todo": 0, "scheduled": 3, "ready": 0, "running": 0, "blocked": 5, "review": 0, "done": 321, "archived": 11}
-ci_latest: UNKNOWN (no CI run on main in window)
+ci_latest: Dependabot Updates conclusion=success branch=main
 last_qa_response_processed: NONE
-publish_state: d753c7de26ab
+publish_state: 3eaf0173d4f0
 ```
 
 ## 1. Изменилось с прошлого snapshot
@@ -64,5 +64,5 @@ publish_state: d753c7de26ab
 - kanban: VERIFIED
 - git: VERIFIED
 - gateway log: VERIFIED
-- CI (gh): UNAVAILABLE
+- CI (gh): VERIFIED
 - worktrees: 1 visible
